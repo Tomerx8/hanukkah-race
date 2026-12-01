@@ -25,6 +25,12 @@
   .modes button { flex: 1 1 120px; }
   .modes button.on { outline: 3px solid #fff; }
   .station textarea { min-height: 70px; }
+  fieldset.part { border: 1px solid var(--line); border-radius: 12px; padding: 2px 14px 4px; margin: 14px 0; }
+  fieldset.part legend { color: var(--gold2); font-weight: 700; font-size: 14px; padding: 0 6px; }
+  .imgf .thumb { width: 76px; height: 76px; object-fit: cover; border-radius: 9px; background: #000; cursor: zoom-in; border: 1px solid var(--line); }
+  .imgf .upbtn { border: 1px solid var(--line); color: var(--text); background: transparent; }
+  form.station[data-kind=photo] .k-text, form.station[data-kind=photo] .k-choice, form.station[data-kind=photo] .k-pen,
+  form.station[data-kind=text] .k-choice, form.station[data-kind=choice] .k-text { display: none; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
   .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
@@ -76,7 +82,7 @@
 <script src="common.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script>
-const { rpc, esc, fmtDuration, photoUrl } = Game;
+const { rpc, esc, fmtDuration, photoUrl, mediaUrl, compressImage, uploadPhoto } = Game;
 const root = document.getElementById('root');
 let pw = sessionStorage.getItem('race_admin_pw');
 let tab = sessionStorage.getItem('race_admin_tab') || 'game';
@@ -309,88 +315,180 @@ function renderGame(el) {
 }
 
 // ---------------- stations tab ----------------
+const KINDS = [['text', 'שאלה פתוחה (מקלידים תשובה)'], ['choice', 'שאלה אמריקאית / סדרה'], ['photo', 'משימת צילום (באישור שלך)']];
+
 function renderStations(el) {
   const s = ov.settings;
   const sts = [...ov.stations].sort((a, b) => a.position - b.position || a.id - b.id);
   el.innerHTML = `
   <div class="card"><div class="label">איך זה עובד</div>
-    <p class="small" style="margin:0">לכל תחנה יש <b>חידת מיקום</b> (מה הצוות רואה כדי למצוא את התחנה) ו<b>משימה</b> (מה מופיע כשסורקים את הקוד בתחנה). אחרי שהמשימה נפתרה, הצוות מקבל את חידת המיקום של התחנה הבאה במסלול שלו. אחרי כל התחנות מגיעה החידה האחרונה, שמובילה לחדר הישיבות ולקוד הסיום.
+    <p class="small" style="margin:0">לכל תחנה יש <b>חידת מיקום</b> (מה הצוות רואה כדי למצוא את התחנה, אפשר עם תמונה ועם תיבת תשובה) ו<b>משימה</b> (מה מופיע כשסורקים את הקוד בתחנה): שאלה פתוחה, שאלה אמריקאית או סדרה של כמה שאלות אמריקאיות, או משימת צילום שמחכה לאישור שלך.
+    אחרי שהמשימה נפתרה, הצוות מקבל את חידת המיקום של התחנה הבאה במסלול שלו. אחרי כל התחנות מופיעה הודעת הסיום.
     הסדר כאן הוא סדר המעגל: כל צוות עובר את כל התחנות לפי הסדר הזה, ומתחיל מנקודה אחרת.</p></div>
   ${sts.map((st, i) => stationForm(st, i)).join('')}
   <div class="row noprint"><button class="blue" id="addSt">+ הוספת תחנה</button></div>
-  <div class="card gold"><div class="label">החידה האחרונה (מובילה חזרה לחדר הישיבות)</div>
-    <textarea id="finalR" rows="3">${esc(s.final_riddle)}</textarea>
-    <div class="grid2" style="margin-top:10px">
-      <div class="field"><label>נעילה אחרי טעות שנייה (שניות). כל טעות נוספת מכפילה אותה.</label><input type="number" id="lb" value="${s.lockout_base_sec}"></div>
-      <div class="field"><label>נעילה מקסימלית (שניות)</label><input type="number" id="lm" value="${s.lockout_max_sec}"></div>
-    </div>
+  <div class="card gold"><div class="label">🏁 הודעת הסיום (מופיעה אחרי שהצוות סיים את כל התחנות)</div>
+    <textarea id="finalR" rows="4">${esc(s.final_riddle)}</textarea>
+    <p class="muted small">מתחת להודעה הצוות רואה: "חזרתם? סרקו את קוד הסיום כדי לעצור את השעון."</p>
     <button id="saveFinal">שמירה</button></div>`;
 
-  el.querySelectorAll('form.station').forEach((f) => {
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      const g = (n) => f.elements[n].value;
-      const answers = g('answers').split('\n').map((x) => x.trim()).filter(Boolean);
-      if (g('kind') === 'text' && !answers.length) { toast('הוסיפו לפחות תשובה נכונה אחת', 'bad'); return; }
-      const r = await call('admin_save_station', {
-        p_id: f.dataset.id ? +f.dataset.id : null, p_position: +g('position') || 0, p_name: g('name'),
-        p_kind: g('kind'), p_question: g('question'), p_answers: answers,
-        p_location_riddle: g('riddle'), p_active: f.elements.active.checked
-      });
-      toast('התחנה נשמרה');
-      await load(false); renderStations(el);
-    };
-    const del = f.querySelector('[data-del]');
-    if (del) del.onclick = async () => {
-      if (!confirm('למחוק את התחנה? הקוד המודפס שלה יפסיק לעבוד.')) return;
-      await call('admin_delete_station', { p_id: +f.dataset.id }); await load(false); renderStations(el);
-    };
-    f.elements.kind.onchange = () => f.querySelector('.ans').classList.toggle('hidden', f.elements.kind.value === 'photo');
-  });
+  el.querySelectorAll('form.station').forEach((f) => wireStationForm(f, el));
   document.getElementById('addSt').onclick = () => {
+    if (el.querySelector('form.station:not([data-id])')) return;
     const next = (sts.length ? Math.max(...sts.map((x) => x.position)) : 0) + 1;
     const div = document.createElement('div');
-    div.innerHTML = stationForm({ position: next, name: '', kind: 'text', question: '', answers: [], location_riddle: '', active: true }, sts.length);
-    document.getElementById('addSt').parentElement.before(div.firstElementChild);
-    renderStationsWire(el);
+    div.innerHTML = stationForm({ position: next, name: '', kind: 'text', question: '', answers: [], rounds: [],
+      penalty_first: 5, penalty_next: 10, location_riddle: '', riddle_answers: [], active: true }, sts.length);
+    const f = div.firstElementChild;
+    document.getElementById('addSt').parentElement.before(f);
+    wireStationForm(f, el);
+    f.elements.name.focus();
   };
   document.getElementById('saveFinal').onclick = async () => {
-    await call('admin_save_settings', { p_final_riddle: document.getElementById('finalR').value, p_lockout_base: +document.getElementById('lb').value, p_lockout_max: +document.getElementById('lm').value });
+    await call('admin_save_settings', { p_final_riddle: document.getElementById('finalR').value,
+      p_lockout_base: s.lockout_base_sec, p_lockout_max: s.lockout_max_sec });
     toast('נשמר');
   };
 }
-// Re-wire after adding a blank form (keeps the user's typing in other forms).
-function renderStationsWire(el) {
-  const f = el.querySelector('form.station:not([data-id])');
+
+// Multiple choice as text: one option per line, "*" marks the right one,
+// a line that starts with "הסבר:" is shown after a right pick, a blank line starts the next round.
+function roundsToText(rounds) {
+  return (rounds || []).map((r) => [
+    ...(r.options || []).map((o, i) => (i === r.correct ? '* ' : '') + o),
+    ...(r.explain ? ['הסבר: ' + String(r.explain).replace(/\n/g, ' ')] : [])
+  ].join('\n')).join('\n\n');
+}
+function textToRounds(text) {
+  const rounds = [];
+  for (const block of text.split(/\n\s*\n/)) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    const r = { options: [], correct: null, explain: '' }, ex = [];
+    let stars = 0;
+    for (const l of lines) {
+      if (/^הסבר\s*:/.test(l)) ex.push(l.replace(/^הסבר\s*:\s*/, ''));
+      else if (l.startsWith('*')) { stars++; r.correct = r.options.length; r.options.push(l.slice(1).trim()); }
+      else r.options.push(l);
+    }
+    if (ex.length) r.explain = ex.join('\n');
+    else r.explain = undefined; // left out of the saved JSON
+    if (r.options.length < 2 || stars !== 1) {
+      throw new Error(`${rounds.length ? `בסדרה ${rounds.length + 1}: ` : ''}צריך לפחות שתי אפשרויות, ובדיוק אחת מסומנת בכוכבית *.`);
+    }
+    rounds.push(r);
+  }
+  if (!rounds.length) throw new Error('כתבו את האפשרויות, אחת בכל שורה, וסמנו את הנכונה בכוכבית *.');
+  return rounds;
+}
+
+function wireStationForm(f, el) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const g = (n) => f.elements[n].value;
-    const answers = g('answers').split('\n').map((x) => x.trim()).filter(Boolean);
+    const lines = (n) => g(n).split('\n').map((x) => x.trim()).filter(Boolean);
+    const kind = g('kind');
     if (!g('name').trim()) { toast('תנו לתחנה שם', 'bad'); return; }
-    await call('admin_save_station', { p_id: null, p_position: +g('position') || 0, p_name: g('name'), p_kind: g('kind'),
-      p_question: g('question'), p_answers: answers, p_location_riddle: g('riddle'), p_active: f.elements.active.checked });
-    toast('התחנה נוספה'); await load(false); renderStations(el);
+    const st = {
+      id: f.dataset.id ? +f.dataset.id : null, position: +g('position') || 0, name: g('name').trim(), kind,
+      active: f.elements.active.checked,
+      location_riddle: g('riddle'), riddle_image: g('riddle_image'), riddle_answers: lines('riddle_answers'),
+      question: g('question'), image: g('image'), hint: g('hint'),
+      answers: lines('answers'), rounds: [],
+      penalty_first: Math.max(0, Math.round(+g('penalty_first') || 0)), penalty_next: Math.max(0, Math.round(+g('penalty_next') || 0))
+    };
+    if (kind === 'text' && !st.answers.length) { toast('הוסיפו לפחות תשובה נכונה אחת', 'bad'); return; }
+    if (kind === 'choice') {
+      try { st.rounds = textToRounds(g('rounds')); } catch (er) { toast(er.message, 'bad'); return; }
+    }
+    await call('admin_save_station', { p_station: st });
+    toast(st.id ? 'התחנה נשמרה' : 'התחנה נוספה');
+    await load(false); renderStations(el);
   };
-  f.elements.kind.onchange = () => f.querySelector('.ans').classList.toggle('hidden', f.elements.kind.value === 'photo');
+  const del = f.querySelector('[data-del]');
+  if (del) del.onclick = async () => {
+    if (!confirm('למחוק את התחנה? הקוד המודפס שלה יפסיק לעבוד.')) return;
+    await call('admin_delete_station', { p_id: +f.dataset.id }); await load(false); renderStations(el);
+  };
+  f.elements.kind.onchange = () => { f.dataset.kind = f.elements.kind.value; };
+  // Pictures go to the photos bucket under stations/.
+  f.querySelectorAll('[data-up]').forEach((inp) => inp.onchange = async () => {
+    const file = inp.files[0];
+    if (!file) return;
+    const box = inp.closest('.imgf'), note = box.querySelector('[data-note]');
+    note.textContent = 'מעלה…';
+    try {
+      const blob = await compressImage(file, 1400, 0.85);
+      const path = `stations/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+      for (let tries = 1; ; tries++) {   // a weak connection gets two more tries
+        try { await uploadPhoto(path, blob); break; } catch (er) { if (tries >= 3) throw er; await new Promise((r) => setTimeout(r, 1000 * tries)); }
+      }
+      setImg(box, path);
+      note.textContent = 'הועלתה. לחצו "שמירה" כדי לשמור.';
+    } catch (er) { note.textContent = ''; toast('העלאת התמונה נכשלה. נסו שוב.', 'bad'); }
+    inp.value = '';
+  });
+  f.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => {
+    const box = b.closest('.imgf');
+    setImg(box, '');
+    box.querySelector('[data-note]').textContent = 'התמונה תוסר כשתלחצו "שמירה".';
+  });
+  f.querySelectorAll('.thumb').forEach((im) => im.onclick = () => openLightbox(im.src));
+}
+function setImg(box, val) {
+  box.querySelector('input[type=hidden]').value = val;
+  const th = box.querySelector('.thumb');
+  th.src = val ? mediaUrl(val) : '';
+  th.classList.toggle('hidden', !val);
+  box.querySelector('[data-rm]').classList.toggle('hidden', !val);
 }
 
+function imgField(name, val, label) {
+  return `<div class="field imgf"><label>${label}</label>
+    <input type="hidden" name="${name}" value="${esc(val || '')}">
+    <div class="row">
+      <img class="thumb ${val ? '' : 'hidden'}" src="${val ? esc(mediaUrl(val)) : ''}" alt="התמונה הנוכחית (הקישו להגדלה)">
+      <label class="btn ghost sm upbtn">📤 ${val ? 'החלפת תמונה' : 'העלאת תמונה'}<input type="file" accept="image/*" data-up="${name}" class="hidden"></label>
+      <button type="button" class="sm ghost ${val ? '' : 'hidden'}" data-rm>הסרה</button>
+      <span class="muted small" data-note></span>
+    </div></div>`;
+}
+
+// Room for every line of the text, plus one.
+const rowsFor = (t, min = 3) => Math.max(min, String(t || '').split('\n').length + 1);
+
 function stationForm(st, i) {
-  return `<form class="card station" ${st.id ? `data-id="${st.id}"` : ''}>
+  const kind = st.kind || 'text';
+  return `<form class="card station" ${st.id ? `data-id="${st.id}"` : ''} data-kind="${kind}">
     <div class="row"><div class="label grow">${st.id ? `תחנה ${i + 1}` : 'תחנה חדשה'} ${st.active ? '' : '<span class="pill bad">כבויה</span>'}</div>
       <label class="small"><input type="checkbox" name="active" ${st.active ? 'checked' : ''} style="width:auto"> פעילה</label></div>
     <div class="grid2">
       <div class="field"><label>מיקום פיזי (רק לך, השחקנים לא רואים)</label><input name="name" value="${esc(st.name)}" required></div>
       <div class="row">
-        <div class="field grow"><label>סדר במעגל</label><input name="position" type="number" value="${st.position}"></div>
+        <div class="field" style="width:90px"><label>סדר במעגל</label><input name="position" type="number" value="${st.position}"></div>
         <div class="field grow"><label>סוג משימה</label><select name="kind">
-          <option value="text" ${st.kind === 'text' ? 'selected' : ''}>שאלה עם תשובה</option>
-          <option value="photo" ${st.kind === 'photo' ? 'selected' : ''}>משימת צילום</option></select></div>
+          ${KINDS.map(([k, l]) => `<option value="${k}" ${kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       </div>
     </div>
-    <div class="field"><label>🧭 חידת המיקום: מה הצוות קורא כדי למצוא את התחנה הזאת</label><textarea name="riddle" rows="2">${esc(st.location_riddle)}</textarea></div>
-    <div class="field"><label>❓ המשימה שמופיעה כשסורקים את הקוד בתחנה</label><textarea name="question" rows="3">${esc(st.question)}</textarea></div>
-    <div class="field ans ${st.kind === 'photo' ? 'hidden' : ''}"><label>✅ תשובות נכונות, אחת בכל שורה. רווחים, ניקוד, פיסוק ואותיות סופיות לא משנים. תשובה שהיא רק מספר מתקבלת גם בתוך משפט ("בשנת 63").</label>
-      <textarea name="answers" rows="3" dir="auto">${esc((st.answers || []).join('\n'))}</textarea></div>
+    <fieldset class="part"><legend>🧭 חידת המיקום: מה הצוות רואה כדי למצוא את התחנה</legend>
+      <div class="field"><label>טקסט החידה</label><textarea name="riddle" rows="${rowsFor(st.location_riddle)}">${esc(st.location_riddle)}</textarea></div>
+      ${imgField('riddle_image', st.riddle_image, 'תמונה או איור לחידה (לא חובה)')}
+      <div class="field"><label>תיבת תשובה מתחת לחידה (לא חובה): תשובות נכונות, אחת בכל שורה. תשובה נכונה רק מאשרת לצוות שהוא בכיוון. השאירו ריק כדי שלא תהיה תיבה.</label>
+        <textarea name="riddle_answers" rows="${rowsFor((st.riddle_answers || []).join('\n'), 2)}">${esc((st.riddle_answers || []).join('\n'))}</textarea></div>
+    </fieldset>
+    <fieldset class="part"><legend>❓ המשימה: מה מופיע כשסורקים את הקוד בתחנה</legend>
+      <div class="field"><label>טקסט המשימה</label><textarea name="question" rows="${rowsFor(st.question)}">${esc(st.question)}</textarea></div>
+      ${imgField('image', st.image, 'תמונה למשימה (לא חובה)')}
+      <div class="field k-text"><label>✅ תשובות נכונות, אחת בכל שורה. רווחים, ניקוד, פיסוק ואותיות סופיות לא משנים, ומילה אחת נוספת מתקבלת (שם משפחה, למשל). תשובה שהיא רק מספר מתקבלת גם בתוך משפט ("בשנת 63").</label>
+        <textarea name="answers" rows="${rowsFor((st.answers || []).join('\n'))}" dir="auto">${esc((st.answers || []).join('\n'))}</textarea></div>
+      <div class="field k-choice"><label>🔘 אפשרויות: אחת בכל שורה, עם כוכבית * בתחילת האפשרות הנכונה. שורה שמתחילה ב"הסבר:" מופיעה בחלון "נכון!" אחרי בחירה נכונה (לא חובה). בסדרה של כמה שאלות, שורה ריקה מפרידה בין השאלות.</label>
+        <textarea name="rounds" rows="${rowsFor(roundsToText(st.rounds), 6)}">${esc(roundsToText(st.rounds))}</textarea></div>
+      <div class="grid2 k-pen">
+        <div class="field"><label>⏱ המתנה אחרי טעות ראשונה (שניות, 0 = בלי עונש)</label><input name="penalty_first" type="number" min="0" value="${st.penalty_first ?? 5}"></div>
+        <div class="field"><label>⏱ המתנה אחרי כל טעות נוספת (שניות)</label><input name="penalty_next" type="number" min="0" value="${st.penalty_next ?? 10}"></div>
+      </div>
+      <div class="field"><label>💡 רמז (לא חובה): הצוות פותח אותו בכפתור "רמז"</label><textarea name="hint" rows="${rowsFor(st.hint, 2)}">${esc(st.hint || '')}</textarea></div>
+    </fieldset>
     <div class="row"><button type="submit">שמירה</button>${st.id ? '<button type="button" class="ghost" data-del>מחיקה</button>' : ''}</div>
   </form>`;
 }
@@ -423,9 +521,10 @@ function renderPhotos(el) {
   };
   el.querySelectorAll('[data-ok]').forEach((b) => b.onclick = () => judge(b.dataset.ok, 'ok', b));
   el.querySelectorAll('[data-no]').forEach((b) => b.onclick = () => judge(b.dataset.no, 'rejected', b));
-  el.querySelectorAll('img[data-full]').forEach((im) => im.onclick = () => {
-    const lb = document.getElementById('lightbox'); lb.querySelector('img').src = im.dataset.full; lb.classList.remove('hidden');
-  });
+  el.querySelectorAll('img[data-full]').forEach((im) => im.onclick = () => openLightbox(im.dataset.full));
+}
+function openLightbox(src) {
+  const lb = document.getElementById('lightbox'); lb.querySelector('img').src = src; lb.classList.remove('hidden');
 }
 document.getElementById('lightbox').onclick = (e) => e.currentTarget.classList.add('hidden');
 

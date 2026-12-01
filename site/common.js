@@ -20,6 +20,7 @@
     NO_STATIONS: 'אין תחנות פעילות.',
     NO_TEAMS: 'עוד לא נרשם אף צוות.',
     GAME_RUNNING: 'אי אפשר למחוק תחנה בזמן משחק. אפשר לכבות אותה.',
+    BAD_CHOICES: 'בשאלה אמריקאית צריך לפחות שתי אפשרויות, ואחת מהן מסומנת בכוכבית * כנכונה.',
     NOT_CONFIGURED: 'האתר עוד לא מחובר למסד הנתונים (config.js).',
     NETWORK: 'אין חיבור לרשת. נסו שוב.'
   };
@@ -62,6 +63,9 @@
   }
 
   const photoUrl = (path) => `${BASE}/storage/v1/object/public/photos/${path}`;
+  // A station picture: a full link, an embedded picture, a file of the site (img/...),
+  // or else a file uploaded from the admin page to the photos bucket.
+  const mediaUrl = (p) => (!p ? '' : /^(https?:|data:|img\/|\.\/|\/)/.test(p) ? p : photoUrl(p));
 
   // Shrink a camera photo to at most 1600px so it uploads fast on mobile data.
   async function compressImage(file, maxSide = 1600, quality = 0.8) {
@@ -94,5 +98,5 @@
     del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
   };
 
-  window.Game = { rpc, uploadPhoto, photoUrl, compressImage, fmtDuration, esc, textHtml, store, GameError, BASE };
+  window.Game = { rpc, uploadPhoto, photoUrl, mediaUrl, compressImage, fmtDuration, esc, textHtml, store, GameError, BASE };
 })();

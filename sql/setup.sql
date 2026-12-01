@@ -25,16 +25,29 @@ language sql immutable as $$
            '[^a-z0-9א-ת]', '', 'g')
 $$;
 
+-- The words of an answer, each normalised (spaces, commas, dashes and maqaf split words).
+create or replace function game.tokens(t text) returns text[]
+language sql immutable as $$
+  select coalesce(array_agg(n) filter (where n <> ''), '{}')
+  from (select game.norm(w) n
+        from regexp_split_to_table(coalesce(t, ''), '[\s,.;:!?()/\u05BE\u2013\u2014-]+') w) x
+$$;
+
 -- An answer is right if it matches one accepted variant after normalising.
 -- A variant made only of digits also matches any answer whose digits are
 -- exactly that number ("בשנת 63" matches "63").
+-- An answer that holds all the words of a variant plus at most one more word
+-- also counts ("יהודה המכבי" matches "יהודה"), so a surname or a title is not a mistake.
 create or replace function game.answer_ok(p_input text, p_answers text[]) returns boolean
 language sql immutable as $$
   select exists (
     select 1 from unnest(coalesce(p_answers, '{}')) a
     where game.norm(a) <> ''
       and (game.norm(a) = game.norm(p_input)
-           or (a ~ '^\s*\d+\s*$' and regexp_replace(coalesce(p_input, ''), '\D', '', 'g') = trim(a)))
+           or (a ~ '^\s*\d+\s*$' and regexp_replace(coalesce(p_input, ''), '\D', '', 'g') = trim(a))
+           or (cardinality(game.tokens(a)) > 0
+               and game.tokens(a) <@ game.tokens(p_input)
+               and cardinality(game.tokens(p_input)) <= cardinality(game.tokens(a)) + 1))
   )
 $$;
 
@@ -58,10 +71,18 @@ create table if not exists game.stations (
   position        int not null default 0,
   name            text not null,
   token           text not null unique default game.new_token(),
-  kind            text not null default 'text' check (kind in ('text', 'photo')),
+  kind            text not null default 'text' check (kind in ('text', 'photo', 'choice')),
   question        text not null default '',
   answers         text[] not null default '{}',
+  -- multiple choice: [{"options": [...], "correct": 0, "explain": "..."}, ...]; several rounds = a series
+  rounds          jsonb not null default '[]',
+  penalty_first   int not null default 5,     -- seconds of waiting after the first wrong answer
+  penalty_next    int not null default 10,    -- seconds after every further wrong answer
+  image           text,                       -- picture shown with the task
+  hint            text,                       -- optional hint behind a "רמז" button
   location_riddle text not null default '',
+  riddle_image    text,                       -- picture shown with the location riddle
+  riddle_answers  text[] not null default '{}', -- optional answer box under the location riddle
   active          boolean not null default true
 );
 
@@ -86,6 +107,8 @@ create table if not exists game.progress (
   locked_until timestamptz,
   solved_at    timestamptz,
   skipped      boolean not null default false,
+  round        int not null default 0,      -- current round of a multiple-choice series
+  riddle_solved_at timestamptz,             -- the team typed the location riddle's answer
   primary key (team_id, station_id)
 );
 
@@ -109,54 +132,66 @@ create table if not exists game.photos (
   created_at  timestamptz not null default now()
 );
 
--- Upgrade from the first version: photos can now be rejected.
+-- Upgrades from earlier versions (safe to run on a new database too).
 alter table game.photos drop constraint if exists photos_verdict_check;
 alter table game.photos add constraint photos_verdict_check
   check (verdict in ('pending', 'ok', 'penalty', 'rejected'));
+alter table game.stations add column if not exists rounds jsonb not null default '[]';
+alter table game.stations add column if not exists penalty_first int not null default 5;
+alter table game.stations add column if not exists penalty_next int not null default 10;
+alter table game.stations add column if not exists image text;
+alter table game.stations add column if not exists hint text;
+alter table game.stations add column if not exists riddle_image text;
+alter table game.stations add column if not exists riddle_answers text[] not null default '{}';
+alter table game.stations drop constraint if exists stations_kind_check;
+alter table game.stations add constraint stations_kind_check check (kind in ('text', 'photo', 'choice'));
+alter table game.progress add column if not exists round int not null default 0;
+alter table game.progress add column if not exists riddle_solved_at timestamptz;
 
 revoke all on all tables in schema game from public;
 
 -- ---------- seed content (placeholders – edit them on the admin page) --
 
 insert into game.settings (id, final_riddle) values (1,
-  'כל הכבוד! עברתם את כל התחנות. עכשיו חזרו למקום שבו כל ישיבה מתחילה ונגמרת: הקומה של עופר, החדר עם השולחן הגדול. סרקו שם את קוד הסיום כדי לעצור את השעון!')
+  'כל הכבוד! סיימתם את כל המשימות. חזרו לחדר הישיבות וסרקו את קוד הסיום כדי לעצור את השעון.')
 on conflict (id) do nothing;
 
-insert into game.stations (position, name, kind, question, answers, location_riddle)
+-- Seven placeholder stations, one of each kind of task, for a brand-new database only.
+insert into game.stations (position, name, kind, question, answers, rounds, penalty_first, penalty_next,
+                           hint, location_riddle, riddle_image, riddle_answers)
 select * from (values
-  (1, 'קומה 30 – חדר המדרגות', 'text',
-   '[טיוטה] באיזו שנה לפני הספירה הסתיימה שושלת החשמונאים? הוסיפו לשנה את מספר הקומות בבניין, וכתבו את התוצאה.',
-   array['100'],
-   '[טיוטה] הכי גבוה שאפשר להגיע ברגל: בין המדרגות, שלוש קומות מעל השולחן שלכם.'),
-  (2, 'קומה 27 – המשרד של עופר', 'text',
-   '[טיוטה] איזה אנטיוכוס נלחם במכבים, אם שמו האמצעי הוא כשם הדוכן שמוכר סלט ראגו בקונטיינרים? כתבו את המספר שלו.',
-   array['4', 'הרביעי', 'אנטיוכוס הרביעי', 'iv'],
-   '[טיוטה] מי שמחזיק את המפתחות של כולנו יושב כאן. חפשו את הדלת שלו.'),
-  (3, 'קומה 27 – חדר הישיבות', 'photo',
-   '[טיוטה] צרו יחד חנוכייה אנושית: עמדו בשורה לפי הגובה, כשהגבוה ביותר הוא השמש. צלמו והעלו את התמונה.',
+  (1, 'תחנה לדוגמה 1', 'text',
+   '[טיוטה] כמה ימים נמשך חנוכה? כתבו את התשובה במילים או בספרות.',
+   array['8', 'שמונה'], '[]'::jsonb, 5, 10, null::text,
+   '[טיוטה] חידת המיקום של התחנה הראשונה.', null::text, array[]::text[]),
+  (2, 'תחנה לדוגמה 2', 'choice',
+   '[טיוטה] כמה נרות דולקים בלילה השלישי, כולל השמש?',
+   array[]::text[], '[{"options": ["(א) 2", "(ב) 3", "(ג) 4", "(ד) 5"], "correct": 2}]'::jsonb, 5, 10, null,
+   '[טיוטה] חידת המיקום של התחנה השנייה.', null, array[]::text[]),
+  (3, 'תחנה לדוגמה 3', 'photo',
+   '[טיוטה] צרו יחד חנוכייה אנושית, צלמו ושלחו לאישור.',
+   array[]::text[], '[]'::jsonb, 0, 0, null,
+   '[טיוטה] חידת המיקום של התחנה השלישית.', null, array[]::text[]),
+  (4, 'תחנה לדוגמה 4', 'choice',
+   '[טיוטה] באיזה חודש עברי חל חנוכה?',
+   array[]::text[], '[{"options": ["(א) תשרי", "(ב) כסלו", "(ג) ניסן", "(ד) אדר"], "correct": 1}]'::jsonb, 5, 10, null,
+   '[טיוטה] חידת המיקום של התחנה הרביעית.', null, array[]::text[]),
+  (5, 'תחנה לדוגמה 5', 'choice',
+   '[טיוטה] בכל אחת מהסדרות, סמנו את יוצא הדופן:',
    array[]::text[],
-   '[טיוטה] כאן מקבלים את ההחלטות הגדולות, סביב השולחן הכי ארוך בקומה.'),
-  (4, 'קומה 25 – חלל הקפסולה', 'text',
-   '[טיוטה] איזו פעילות עשינו בחנוכה בשנה שעברה?',
-   array['לעדכן'],
-   '[טיוטה] כמו בחללית: מקום קטן וסגור לשיחה אחת. שתי קומות מתחת לחדר הישיבות.'),
-  (5, 'קומה 25 – חלל הממ"ד', 'text',
-   '[טיוטה] מה פירוש האות ג׳ על הסביבון?',
-   array['גדול'],
-   '[טיוטה] כשיש אזעקה, כולם רצים לכאן.'),
-  (6, 'קומה 22 – חדר המדרגות', 'text',
-   '[טיוטה] כמה נרות מדליקים בסך הכול בכל שמונת ימי חנוכה, כולל השמש? הוסיפו את מספר הקומה שבה אתם עומדים.',
-   array['66'],
-   '[טיוטה] 22 מדרגות של אור: חפשו בין הקומות, שלוש קומות מתחת לממ"ד.'),
-  (7, 'קומה 0 – עמדת השומר', 'text',
-   '[טיוטה] על הסביבון בארץ כתוב "נס גדול היה פה". מה המילה האחרונה בחוץ לארץ?',
-   array['שם'],
-   '[טיוטה] כמו המכבים ששמרו על המקדש, מישהו שומר עלינו בכניסה.'),
-  (8, 'קומה ‎-1 – המקלחות בחניון', 'text',
-   '[טיוטה] כמה ימים דלק פך השמן לפי הסיפור? כפלו במספר הצוותים במשחק.',
-   array['88'],
-   '[טיוטה] אחרי ריצה טובה צריך להתרענן. רדו מתחת לקרקע, איפה שהמכוניות ישנות.')
-) v(position, name, kind, question, answers, location_riddle)
+   '[{"options": ["סביבון", "לביבה", "סופגנייה", "מצה"], "correct": 3, "explain": "נכון! מצה היא של פסח."},
+     {"options": ["נ", "ג", "ה", "א"], "correct": 3, "explain": "נכון! האות א׳ לא מופיעה על הסביבון."}]'::jsonb, 0, 0, null,
+   '[טיוטה] השלימו את המילה החסרה: "הנרות ____ אנו מדליקים".', null, array['הללו']),
+  (6, 'תחנה לדוגמה 6', 'text',
+   '[טיוטה] איזה נר מדליק את כל השאר?',
+   array['שמש', 'השמש'], '[]'::jsonb, 5, 5, 'הוא תמיד עומד קצת בצד.',
+   '[טיוטה] חידת המיקום של התחנה השישית.', null, array[]::text[]),
+  (7, 'תחנה לדוגמה 7', 'choice',
+   '[טיוטה] כמה אותיות יש על סביבון?',
+   array[]::text[], '[{"options": ["(א) 3", "(ב) 4", "(ג) 5", "(ד) 6"], "correct": 1}]'::jsonb, 5, 10, null,
+   '', 'img/riddle-dreidels.jpg', array[]::text[])
+) v(position, name, kind, question, answers, rounds, penalty_first, penalty_next,
+    hint, location_riddle, riddle_image, riddle_answers)
 where not exists (select 1 from game.stations);
 
 -- ---------- internal game logic ----------------------------------------
@@ -204,14 +239,17 @@ end $$;
 create or replace function game.team_json(p_team_id int) returns jsonb
 language plpgsql stable as $$
 declare
-  t game.teams; s game.settings; n int; st text; riddle text; stations jsonb;
+  t game.teams; s game.settings; n int; st text; riddle text; nxt game.stations; solved boolean;
 begin
   select * into t from game.teams where id = p_team_id;
   select * into s from game.settings where id = 1;
   n := coalesce(array_length(t.route, 1), 0);
   st := game.stage(t);
   if st = 'riddle' then
-    select location_riddle into riddle from game.stations where id = t.route[t.step + 1];
+    select * into nxt from game.stations where id = t.route[t.step + 1];
+    riddle := nxt.location_riddle;
+    solved := exists (select 1 from game.progress
+                      where team_id = t.id and station_id = nxt.id and riddle_solved_at is not null);
   elsif st = 'final' then
     riddle := s.final_riddle;
   end if;
@@ -225,11 +263,24 @@ begin
     'done', least(t.step, n),
     'stage', st,
     'riddle', riddle,
+    'riddle_image', nxt.riddle_image,
+    'riddle_input', coalesce(cardinality(nxt.riddle_answers), 0) > 0,
+    'riddle_solved', coalesce(solved, false),
     'photo_state', case when st = 'riddle' then game.photo_state(t.id, t.route[t.step + 1]) end,
     'finished_at', t.finished_at,
     'penalty_sec', game.penalty_total(t.id)
   );
 end $$;
+
+-- The current round of a multiple-choice task, without the correct answer.
+create or replace function game.choice_json(stn game.stations, p_round int) returns jsonb
+language sql stable as $$
+  select jsonb_build_object(
+    'round', r,
+    'total', jsonb_array_length(stn.rounds),
+    'options', coalesce(stn.rounds -> r -> 'options', '[]'::jsonb))
+  from (select least(greatest(coalesce(p_round, 0), 0), greatest(jsonb_array_length(stn.rounds) - 1, 0)) r) x
+$$;
 
 -- Where does this team stand relative to a scanned QR token?
 create or replace function game.scan_json(t game.teams, p_token text) returns jsonb
@@ -264,6 +315,11 @@ begin
       'number', t.step + 1,
       'wrong_count', coalesce(p.wrong_count, 0),
       'lock_left', lock_left,
+      'penalty_first', stn.penalty_first,
+      'penalty_next', stn.penalty_next,
+      'image', stn.image,
+      'hint', stn.hint,
+      'choice', case when stn.kind = 'choice' then game.choice_json(stn, p.round) end,
       'photo_state', game.photo_state(t.id, stn.id));
   end if;
 
@@ -320,7 +376,7 @@ end $$;
 create or replace function public.submit_answer(p_secret text, p_token text, p_answer text)
 returns jsonb language plpgsql security definer set search_path = game, public as $$
 declare
-  t game.teams; s game.settings; sc jsonb; stn game.stations; p game.progress;
+  t game.teams; sc jsonb; stn game.stations; p game.progress;
   ok boolean; lock_sec int;
 begin
   t := game.team_for(p_secret, true);
@@ -328,7 +384,6 @@ begin
   if sc->>'status' is distinct from 'question' or sc->>'kind' <> 'text' then
     return game.team_json(t.id) || jsonb_build_object('result', 'stale', 'scan', sc);
   end if;
-  select * into s from game.settings where id = 1;
   select * into stn from game.stations where token = p_token;
   insert into game.progress (team_id, station_id) values (t.id, stn.id) on conflict do nothing;
   select * into p from game.progress where team_id = t.id and station_id = stn.id for update;
@@ -348,15 +403,93 @@ begin
     return game.team_json(t.id) || jsonb_build_object('result', 'correct');
   end if;
 
-  -- First miss is free (typos happen); after that the wait doubles each time.
-  lock_sec := case when p.wrong_count = 0 then 0
-                   else least(s.lockout_max_sec, s.lockout_base_sec * power(2, p.wrong_count - 1)::int) end;
+  -- Each station sets its own wait: one for the first miss, another for every later one.
+  lock_sec := case when p.wrong_count = 0 then stn.penalty_first else stn.penalty_next end;
   update game.progress
      set wrong_count = wrong_count + 1,
          locked_until = case when lock_sec > 0 then now() + make_interval(secs => lock_sec) end
    where team_id = t.id and station_id = stn.id;
   t := game.team_for(p_secret);
   return game.team_json(t.id) || jsonb_build_object('result', 'wrong', 'scan', game.scan_json(t, p_token));
+end $$;
+
+-- Multiple choice. A task can have several rounds (a series): each right pick
+-- may show an explanation and moves to the next round; the last one solves the station.
+create or replace function public.submit_choice(p_secret text, p_token text, p_round int, p_choice int)
+returns jsonb language plpgsql security definer set search_path = game, public as $$
+declare
+  t game.teams; sc jsonb; stn game.stations; p game.progress;
+  rnd jsonb; total int; ok boolean; lock_sec int; expl text;
+begin
+  t := game.team_for(p_secret, true);
+  sc := game.scan_json(t, p_token);
+  if sc->>'status' is distinct from 'question' or sc->>'kind' <> 'choice' then
+    return game.team_json(t.id) || jsonb_build_object('result', 'stale', 'scan', sc);
+  end if;
+  select * into stn from game.stations where token = p_token;
+  insert into game.progress (team_id, station_id) values (t.id, stn.id) on conflict do nothing;
+  select * into p from game.progress where team_id = t.id and station_id = stn.id for update;
+
+  if p.locked_until is not null and p.locked_until > now() then
+    return game.team_json(t.id) || jsonb_build_object('result', 'locked', 'scan', sc);
+  end if;
+  if p_round is distinct from p.round then   -- a teammate's phone already moved on
+    return game.team_json(t.id) || jsonb_build_object('result', 'stale', 'scan', sc);
+  end if;
+
+  total := jsonb_array_length(stn.rounds);
+  rnd := stn.rounds -> p.round;
+  ok := rnd is not null and (rnd->>'correct')::int = p_choice;
+  insert into game.attempts (team_id, station_id, answer, correct)
+  values (t.id, stn.id, left(coalesce(rnd -> 'options' ->> p_choice, '?'), 200), ok);
+
+  if ok then
+    expl := nullif(btrim(coalesce(rnd->>'explain', '')), '');
+    if p.round + 1 >= total then
+      update game.progress set solved_at = now(), locked_until = null, round = p.round + 1
+       where team_id = t.id and station_id = stn.id;
+      update game.teams set step = step + 1 where id = t.id;
+      return game.team_json(t.id) || jsonb_build_object('result', 'correct', 'explain', expl);
+    end if;
+    update game.progress set round = p.round + 1, locked_until = null
+     where team_id = t.id and station_id = stn.id;
+    t := game.team_for(p_secret);
+    return game.team_json(t.id)
+      || jsonb_build_object('result', 'next_round', 'explain', expl, 'scan', game.scan_json(t, p_token));
+  end if;
+
+  lock_sec := case when p.wrong_count = 0 then stn.penalty_first else stn.penalty_next end;
+  update game.progress
+     set wrong_count = wrong_count + 1,
+         locked_until = case when lock_sec > 0 then now() + make_interval(secs => lock_sec) end
+   where team_id = t.id and station_id = stn.id;
+  t := game.team_for(p_secret);
+  return game.team_json(t.id) || jsonb_build_object('result', 'wrong', 'scan', game.scan_json(t, p_token));
+end $$;
+
+-- The optional answer box under a location riddle. A right answer only confirms
+-- the team is on track (no penalty for a wrong one); they still have to find the QR.
+create or replace function public.check_riddle(p_secret text, p_answer text)
+returns jsonb language plpgsql security definer set search_path = game, public as $$
+declare t game.teams; stn game.stations; ok boolean;
+begin
+  t := game.team_for(p_secret);
+  if game.stage(t) <> 'riddle' then
+    return game.team_json(t.id) || jsonb_build_object('result', 'stale');
+  end if;
+  select * into stn from game.stations where id = t.route[t.step + 1];
+  if coalesce(cardinality(stn.riddle_answers), 0) = 0 then
+    return game.team_json(t.id) || jsonb_build_object('result', 'stale');
+  end if;
+  ok := game.answer_ok(p_answer, stn.riddle_answers);
+  insert into game.attempts (team_id, station_id, answer, correct)
+  values (t.id, stn.id, '🧭 ' || left(coalesce(p_answer, ''), 190), ok);
+  if ok then
+    insert into game.progress (team_id, station_id, riddle_solved_at) values (t.id, stn.id, now())
+    on conflict (team_id, station_id) do update
+      set riddle_solved_at = coalesce(game.progress.riddle_solved_at, now());
+  end if;
+  return game.team_json(t.id) || jsonb_build_object('result', case when ok then 'correct' else 'wrong' end);
 end $$;
 
 -- A photo task waits for the admin: the photo is stored as 'pending', and the
@@ -546,24 +679,45 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
-create or replace function public.admin_save_station(
-  p_pw text, p_id int, p_position int, p_name text, p_kind text, p_question text,
-  p_answers text[], p_location_riddle text, p_active boolean)
+drop function if exists public.admin_save_station(text,int,int,text,text,text,text[],text,boolean);
+
+-- Saves one station from the admin page. p_station holds the fields by name;
+-- a missing "id" creates a new station.
+create or replace function public.admin_save_station(p_pw text, p_station jsonb)
 returns jsonb language plpgsql security definer set search_path = game, public as $$
-declare v_id int;
+declare v_id int := nullif(p_station->>'id', '')::int; v_kind text := coalesce(p_station->>'kind', 'text');
+  v_rounds jsonb := coalesce(p_station->'rounds', '[]'::jsonb); r jsonb;
 begin
   perform game.assert_admin(p_pw);
-  if p_id is null then
-    insert into game.stations (position, name, kind, question, answers, location_riddle, active)
-    values (coalesce(p_position, 0), p_name, p_kind, coalesce(p_question, ''),
-            coalesce(p_answers, '{}'), coalesce(p_location_riddle, ''), coalesce(p_active, true))
-    returning id into v_id;
-  else
-    update game.stations set position = coalesce(p_position, position), name = p_name, kind = p_kind,
-           question = coalesce(p_question, ''), answers = coalesce(p_answers, '{}'),
-           location_riddle = coalesce(p_location_riddle, ''), active = coalesce(p_active, active)
-     where id = p_id returning id into v_id;
+  if v_kind = 'choice' then
+    if jsonb_typeof(v_rounds) <> 'array' or jsonb_array_length(v_rounds) = 0 then raise exception 'BAD_CHOICES'; end if;
+    for r in select * from jsonb_array_elements(v_rounds) loop
+      if jsonb_array_length(coalesce(r->'options', '[]')) < 2
+         or (r->>'correct') is null
+         or (r->>'correct')::int not between 0 and jsonb_array_length(r->'options') - 1 then
+        raise exception 'BAD_CHOICES';
+      end if;
+    end loop;
   end if;
+  if v_id is null then
+    insert into game.stations (name) values (coalesce(p_station->>'name', '')) returning id into v_id;
+  end if;
+  update game.stations set
+    position        = coalesce((p_station->>'position')::int, position),
+    name            = coalesce(p_station->>'name', name),
+    kind            = v_kind,
+    question        = coalesce(p_station->>'question', ''),
+    answers         = coalesce(array(select jsonb_array_elements_text(p_station->'answers')), '{}'),
+    rounds          = case when v_kind = 'choice' then v_rounds else '[]'::jsonb end,
+    penalty_first   = greatest(0, coalesce((p_station->>'penalty_first')::int, penalty_first)),
+    penalty_next    = greatest(0, coalesce((p_station->>'penalty_next')::int, penalty_next)),
+    image           = nullif(btrim(coalesce(p_station->>'image', '')), ''),
+    hint            = nullif(btrim(coalesce(p_station->>'hint', '')), ''),
+    location_riddle = coalesce(p_station->>'location_riddle', ''),
+    riddle_image    = nullif(btrim(coalesce(p_station->>'riddle_image', '')), ''),
+    riddle_answers  = coalesce(array(select jsonb_array_elements_text(p_station->'riddle_answers')), '{}'),
+    active          = coalesce((p_station->>'active')::boolean, active)
+  where id = v_id;
   return jsonb_build_object('ok', true, 'id', v_id);
 end $$;
 
@@ -594,6 +748,11 @@ begin
         update game.teams set step = step + 1 where id = t.id;
       end if;
     when 'back' then
+      -- The team plays that station again from its start (a multiple-choice series restarts).
+      if t.step > 0 then
+        update game.progress set solved_at = null, skipped = false, round = 0, locked_until = null
+         where team_id = t.id and station_id = t.route[t.step];
+      end if;
       update game.teams set step = greatest(0, step - 1), finished_at = null where id = t.id;
     when 'unlock' then
       update game.progress set locked_until = null where team_id = t.id;
@@ -643,10 +802,11 @@ declare f text;
 begin
   foreach f in array array[
     'list_teams()', 'join_team(text,text,boolean)', 'scan(text,text)',
-    'submit_answer(text,text,text)', 'submit_photo(text,text)', 'photo_uploaded(text,uuid)', 'board()',
+    'submit_answer(text,text,text)', 'submit_choice(text,text,int,int)', 'check_riddle(text,text)',
+    'submit_photo(text,text)', 'photo_uploaded(text,uuid)', 'board()',
     'admin_login(text)', 'admin_overview(text)', 'admin_set_mode(text,text)', 'admin_start(text)',
     'admin_end(text)', 'admin_reset(text,boolean)', 'admin_save_settings(text,text,int,int)',
-    'admin_save_station(text,int,int,text,text,text,text[],text,boolean)', 'admin_delete_station(text,int)',
+    'admin_save_station(text,jsonb)', 'admin_delete_station(text,int)',
     'admin_team(text,int,text,int)', 'admin_judge(text,uuid,text,int)']
   loop
     execute format('revoke all on function public.%s from public', f);

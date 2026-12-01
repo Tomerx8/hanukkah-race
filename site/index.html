@@ -23,16 +23,54 @@
   .uploads { font-size: 14px; color: var(--muted); text-align: center; margin-top: 8px; }
   .done-big { font-size: 64px; text-align: center; }
   .stat { font-size: 15px; color: var(--muted); text-align: center; }
+  .card:focus { outline: none; }
+
+  /* pictures in a riddle or a task: full card width, tap to enlarge */
+  .imgbtn { display: block; width: calc(100% + 36px); margin: 14px -18px 0; padding: 0; background: #050b1c; border: 0; border-radius: 0; position: relative; cursor: zoom-in; }
+  .imgbtn img { display: block; width: 100%; height: auto; max-height: 75vh; object-fit: contain; }
+  .imgbtn .zoom { position: absolute; bottom: 8px; left: 8px; font-size: 12px; font-weight: 500; background: rgba(0,0,0,.65); color: #fff; padding: 3px 9px; border-radius: 99px; }
+  .imgbtn:focus-visible { outline: 3px solid var(--gold); outline-offset: -3px; }
+
+  /* multiple choice */
+  .opts { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+  .opt { width: 100%; justify-content: flex-start; text-align: right; background: #0c1a3d; color: var(--text); border: 2px solid var(--line); font-weight: 500; font-size: 18px; line-height: 1.4; padding: 13px 16px; min-height: 54px; }
+  .opt:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .opt.picked { border-color: var(--gold); }
+  .series { display: flex; gap: 7px; justify-content: center; margin: 12px 0 0; }
+  .series i { width: 11px; height: 11px; border-radius: 50%; background: #2a3d72; }
+  .series i.on { background: var(--gold); }
+  .hintbtn { width: 100%; margin-top: 12px; }
+
+  /* the answer box under a location riddle */
+  .riddle-form { margin-top: 14px; }
+  .riddle-form label { display: block; margin-bottom: 6px; }
+  .riddle-form .row { flex-wrap: nowrap; }
+
+  /* pop-up window */
+  .modal-back { position: fixed; inset: 0; z-index: 50; background: rgba(3,8,22,.8); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .modal { width: 100%; max-width: 440px; max-height: calc(100vh - 32px); overflow: auto; text-align: center; background: linear-gradient(180deg, var(--card2), var(--card)); border: 2px solid var(--gold); border-radius: 20px; padding: 22px 20px 18px; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
+  .modal.good { border-color: var(--good); }
+  .modal.bad { border-color: var(--bad); }
+  .modal .m-icon { font-size: 54px; line-height: 1.1; }
+  .modal h2 { font-size: 28px; font-weight: 800; color: var(--gold); margin: 6px 0 8px; }
+  .modal.good h2 { color: var(--good); }
+  .modal.bad h2 { color: var(--bad); }
+  .modal .m-body { font-size: 19px; margin: 0 0 18px; }
+  .modal .m-img { display: block; width: 100%; height: auto; border-radius: 12px; margin-bottom: 14px; }
+  .modal.wide { max-width: 720px; padding: 12px 12px 14px; }
+  body.modal-open { overflow: hidden; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 </style>
 </head>
 <body>
 <div class="wrap" id="app"><div class="hero"><div class="spinner"></div></div></div>
-<div class="wrap" style="padding-top:0"><div id="uploads" class="uploads"></div></div>
+<div class="wrap" style="padding-top:0" id="below"><div id="uploads" class="uploads"></div></div>
+<div id="modal"></div>
 
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script>
-const { rpc, esc, textHtml, store, fmtDuration, compressImage, uploadPhoto } = Game;
+const { rpc, esc, textHtml, store, fmtDuration, compressImage, uploadPhoto, mediaUrl } = Game;
 const app = document.getElementById('app');
 const params = new URLSearchParams(location.search);
 let token = params.get('s');
@@ -61,17 +99,17 @@ function renderJoin(mode = 'create', err = '') {
     <div class="card">
       <form id="joinForm">
         ${mode === 'create' ? `
-          <div class="field"><label>שם הצוות</label><input id="name" maxlength="30" autocomplete="off" required placeholder="למשל: המכבים המהירים"></div>
-          <div class="field"><label>בחרו קוד צוות בן 4 ספרות (תנו אותו לחברי הצוות)</label>
+          <div class="field"><label for="name">שם הצוות</label><input id="name" maxlength="30" autocomplete="off" required placeholder="למשל: המכבים המהירים"></div>
+          <div class="field"><label for="pin">בחרו קוד צוות בן 4 ספרות (תנו אותו לחברי הצוות)</label>
             <input id="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required placeholder="1234"></div>
           <button class="full" type="submit">פתיחת הצוות</button>
           <p class="muted small">רק אחד מהצוות פותח. כל השאר בוחרים "הצטרפות לצוות" ומקלידים את אותו הקוד.</p>
         ` : `
-          <div class="field"><label>שם הצוות</label><select id="name" required><option value="">טוען צוותים…</option></select></div>
-          <div class="field"><label>קוד הצוות (4 ספרות)</label><input id="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required></div>
+          <div class="field"><label for="name">שם הצוות</label><select id="name" required><option value="">טוען צוותים…</option></select></div>
+          <div class="field"><label for="pin">קוד הצוות (4 ספרות)</label><input id="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required></div>
           <button class="full" type="submit">הצטרפות</button>
         `}
-        <div id="joinErr" class="msg bad ${err ? '' : 'hidden'}">${esc(err)}</div>
+        <div id="joinErr" class="msg bad ${err ? '' : 'hidden'}" role="alert">${esc(err)}</div>
       </form>
     </div>`;
   app.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => renderJoin(b.dataset.mode));
@@ -145,20 +183,22 @@ function apply(r, force) {
   if (sc && sc.status === 'question') {
     lockUntil = Date.now() + (sc.lock_left || 0) * 1000;
   }
-  const key = JSON.stringify([r.stage, r.done, r.total, r.riddle, r.photo_state, sc && sc.status, sc && sc.question, sc && sc.wrong_count, sc && sc.lock_left > 0, sc && sc.photo_state]);
+  const key = JSON.stringify([r.stage, r.done, r.total, r.riddle, r.riddle_image, r.riddle_input, r.riddle_solved, r.photo_state,
+    sc && sc.status, sc && sc.question, sc && sc.image, sc && sc.hint, sc && sc.choice,
+    sc && sc.wrong_count, sc && sc.lock_left > 0, sc && sc.photo_state]);
   if (key !== lastKey || force) { lastKey = key; render(); }
 }
 
 function showNetErr(text) {
   let el = document.getElementById('netErr');
-  if (!el) { el = document.createElement('div'); el.id = 'netErr'; el.className = 'msg bad'; app.prepend(el); }
+  if (!el) { el = document.createElement('div'); el.id = 'netErr'; el.className = 'msg bad'; el.setAttribute('role', 'alert'); app.prepend(el); }
   el.textContent = text;
 }
 
 function candles(done, total) {
   let h = '';
   for (let i = 0; i < total; i++) h += `<div class="candle ${i < done ? 'lit' : ''}"></div>`;
-  return `<div class="candles" aria-label="${done} מתוך ${total}">${h}</div>`;
+  return `<div class="candles" role="img" aria-label="${done} מתוך ${total} תחנות">${h}</div>`;
 }
 
 function elapsedSec() {
@@ -169,6 +209,11 @@ function elapsedSec() {
 
 function render() {
   const s = state, sc = s.scan;
+  // Keep what the team was typing when the screen is redrawn.
+  const typed = {};
+  ['answer', 'riddleAns'].forEach((id) => { const el = document.getElementById(id); if (el && el.value) typed[id] = el.value; });
+  const focusedId = document.activeElement && document.activeElement.id;
+
   let h = `
     <div class="top">
       <div><div class="team-name">${esc(s.team)}</div><button class="switch" id="switchTeam">החלפת צוות</button></div>
@@ -177,7 +222,7 @@ function render() {
     ${s.total ? `<div class="card" style="padding:12px 14px 10px">${candles(s.done, s.total)}
       <div class="stat">${s.stage === 'final' || s.stage === 'finished' ? 'כל התחנות הושלמו' : `תחנות שהושלמו: ${s.done} מתוך ${s.total}`}</div></div>` : ''}`;
 
-  if (flash) { h += `<div class="msg ${flash.kind} pop">${flash.text}</div>`; flash = null; }
+  if (flash) { h += `<div class="msg ${flash.kind} pop" role="status">${flash.text}</div>`; flash = null; }
 
   // What the scanned QR means
   let showStage = true;
@@ -194,10 +239,27 @@ function render() {
   if (showStage) h += stageCard(s);
   app.innerHTML = h;
 
+  Object.entries(typed).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
+  if (typed[focusedId] !== undefined) { const el = document.getElementById(focusedId); if (el && !el.disabled) el.focus(); }
+
   document.getElementById('switchTeam').onclick = () => {
     if (confirm('לצאת מהצוות הזה בטלפון הזה?')) { store.del('race_team'); auth = null; state = null; lastKey = ''; renderJoin('join'); }
   };
+  app.querySelectorAll('.imgbtn').forEach((b) => b.onclick = () => openModal({
+    title: b.dataset.title, hideTitle: true, wide: true, button: 'סגירה',
+    html: `<img class="m-img" src="${esc(b.querySelector('img').src)}" alt="${esc(b.dataset.title)}">`
+  }));
+  const hb = document.getElementById('hintBtn');
+  if (hb) hb.onclick = () => openModal({ icon: '💡', title: 'רמז', body: sc.hint, button: 'סגירה' });
   if (sc && sc.status === 'question') wireQuestion(sc);
+  wireRiddleBox();
+}
+
+// A picture that opens large when tapped.
+function picture(src, title) {
+  if (!src) return '';
+  return `<button type="button" class="imgbtn" data-title="${esc(title)}" aria-label="${esc(title)}: הקישו כדי להגדיל">
+    <img src="${esc(mediaUrl(src))}" alt=""><span class="zoom" aria-hidden="true">🔍 הקישו להגדלה</span></button>`;
 }
 
 function stageCard(s) {
@@ -212,13 +274,15 @@ function stageCard(s) {
           <div class="riddle">השופט לא אישר את התמונה 🙁</div>
           <p class="muted">חזרו לתחנה וסרקו שוב את הקוד כדי לצלם מחדש.</p></div>`;
       }
-      return `<div class="card gold pop"><div class="label">החידה שמובילה לתחנה ${s.done + 1}</div>
-        <div class="riddle">${textHtml(s.riddle)}</div>
+      return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">החידה שמובילה לתחנה ${s.done + 1}</div>
+        ${s.riddle ? `<div class="riddle">${textHtml(s.riddle)}</div>` : ''}
+        ${picture(s.riddle_image, 'איור החידה')}
+        ${s.riddle_input ? riddleBox(s) : ''}
         <div class="scanhint">📷 <span>מצאתם את הקוד? סרקו אותו עם המצלמה של הטלפון.</span></div></div>`;
     case 'final':
-      return `<div class="card gold pop"><div class="label">החידה האחרונה: הדרך הביתה</div>
+      return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">🏁 סוף המסלול</div>
         <div class="riddle">${textHtml(s.riddle)}</div>
-        <div class="scanhint">🏁 <span>הגעתם? סרקו את קוד הסיום כדי לעצור את השעון.</span></div></div>`;
+        <div class="scanhint">🏁 <span>חזרתם? סרקו את קוד הסיום כדי לעצור את השעון.</span></div></div>`;
     case 'finished':
       return `<div class="card gold center pop"><div class="done-big">🎉🕎🎉</div><h2>סיימתם!</h2>
         <p class="big">הזמן שלכם: <span class="timer">${fmtDuration(elapsedSec())}</span></p>
@@ -230,47 +294,121 @@ function stageCard(s) {
   return '';
 }
 
+// The optional answer box under a location riddle (it only confirms the team is on track).
+function riddleBox(s) {
+  if (s.riddle_solved) {
+    return `<div class="msg good" style="margin-bottom:0">✅ נכון! עכשיו רוצו אל המקום שהתשובה רומזת עליו, וסרקו שם את הקוד.</div>`;
+  }
+  return `<form id="riddleForm" class="riddle-form">
+    <label for="riddleAns" class="small muted">כתבו כאן את התשובה לחידה:</label>
+    <div class="row"><input id="riddleAns" autocomplete="off" enterkeyhint="send" class="grow"><button type="submit" id="riddleSend">בדיקה</button></div>
+  </form>`;
+}
+
+function wireRiddleBox() {
+  const f = document.getElementById('riddleForm');
+  if (!f) return;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const inp = document.getElementById('riddleAns');
+    const val = inp.value.trim();
+    if (!val || busy) return;
+    busy = true;
+    document.getElementById('riddleSend').disabled = true;
+    try {
+      const r = await rpc('check_riddle', { p_secret: auth.secret, p_answer: val });
+      r.scan = state && state.scan;
+      apply(r, true);
+      if (r.result === 'wrong') {
+        openModal({ icon: '❌', kind: 'bad', title: 'לא נכון!', body: 'נסו שוב. אין עונש על טעות בחידה הזאת.', button: 'נסו שוב', focusAfter: 'riddleAns' });
+      }
+    } catch (e) { showNetErr(e.message); }
+    busy = false;
+    const b = document.getElementById('riddleSend'); if (b) b.disabled = false;
+  };
+}
+
 function waitingCard() {
   return `<div class="card gold center pop"><div class="done-big">📸</div><h2>התמונה נשלחה!</h2>
     <p class="big">מחכים לאישור השופט…</p>
     <p class="muted">החידה הבאה תופיע כאן לבד ברגע שהתמונה תאושר. הישארו בדף.</p><div class="spinner"></div></div>`;
 }
 
+const secText = (n) => (n === 1 ? 'שנייה אחת' : `${n} שניות`);
+function penaltyNote(sc) {
+  const a = sc.penalty_first || 0, b = sc.penalty_next || 0;
+  let t;
+  if (!a && !b) t = 'אין עונש על טעות. אפשר לנסות שוב מיד.';
+  else if (a === b) t = `כל טעות: ${secText(a)} המתנה לפני הניסיון הבא.`;
+  else t = `${a ? `טעות ראשונה: ${secText(a)} המתנה.` : 'טעות ראשונה בלי עונש.'} ${b ? `כל טעות נוספת: ${secText(b)}.` : 'אחריה אין עונש.'}`;
+  return (sc.wrong_count ? `ניסיונות שגויים בתחנה: ${sc.wrong_count}. ` : '') + t;
+}
+
+const lockBox = (locked) => `<div id="lockBox" class="${locked ? '' : 'hidden'}" style="margin-top:12px">
+  <div class="muted center small">טעות. אפשר לנסות שוב בעוד</div><div class="lock" id="lockLeft" aria-hidden="true"></div></div>`;
+const hintButton = (sc) => (sc.hint ? `<button type="button" class="ghost hintbtn" id="hintBtn" aria-haspopup="dialog">💡 רמז</button>` : '');
+
 function questionCard(sc) {
   const locked = lockUntil > Date.now();
   if (sc.kind === 'photo') {
     if (sc.photo_state === 'pending') return waitingCard();
     return `${sc.photo_state === 'rejected' ? '<div class="msg bad">השופט לא אישר את התמונה. צלמו שוב ושלחו.</div>' : ''}
-      <div class="card gold pop"><div class="label">תחנה ${sc.number}: משימת צילום 📸</div>
+      <div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">תחנה ${sc.number}: משימת צילום 📸</div>
       <div class="riddle">${textHtml(sc.question)}</div>
+      ${picture(sc.image, 'התמונה של המשימה')}
       <div class="field" style="margin-top:16px">
         <label class="photo-pick" id="pick"><input type="file" id="photo" accept="image/*" capture="environment">
           <span id="pickText">📷 הקישו כאן כדי לצלם</span></label></div>
       <button class="full" id="sendPhoto" disabled>שליחת התמונה</button>
+      ${hintButton(sc)}
       <p class="muted small">התמונה נשלחת לשופט, והחידה הבאה נפתחת כשהוא מאשר אותה.</p></div>`;
   }
-  return `<div class="card gold pop"><div class="label">תחנה ${sc.number}: שאלה</div>
+  if (sc.kind === 'choice') {
+    const ch = sc.choice || { round: 0, total: 1, options: [] };
+    const series = ch.total > 1;
+    let dots = '';
+    for (let i = 0; i < ch.total; i++) dots += `<i class="${i <= ch.round ? 'on' : ''}"></i>`;
+    return `<div class="card gold pop" id="mainCard" tabindex="-1">
+      <div class="label">תחנה ${sc.number}: ${series ? `סדרה ${ch.round + 1} מתוך ${ch.total}` : 'שאלה אמריקאית'}</div>
+      <div class="riddle" id="qText">${textHtml(sc.question)}</div>
+      ${picture(sc.image, 'התמונה של המשימה')}
+      ${series ? `<div class="series" aria-hidden="true">${dots}</div>` : ''}
+      <div class="opts" role="group" aria-labelledby="qText">${ch.options.map((o, i) =>
+        `<button type="button" class="opt" data-i="${i}" data-lockable ${locked ? 'disabled' : ''}>${esc(o)}</button>`).join('')}</div>
+      ${lockBox(locked)}
+      ${hintButton(sc)}
+      <p class="muted small center">${penaltyNote(sc)}</p></div>`;
+  }
+  return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">תחנה ${sc.number}: שאלה</div>
     <div class="riddle">${textHtml(sc.question)}</div>
+    ${picture(sc.image, 'התמונה של המשימה')}
     <form id="answerForm" style="margin-top:16px">
-      <div class="field"><input id="answer" autocomplete="off" placeholder="התשובה שלכם" ${locked ? 'disabled' : ''}></div>
-      <div id="lockBox" class="${locked ? '' : 'hidden'}"><div class="muted center small">תשובה שגויה. אפשר לנסות שוב בעוד</div><div class="lock" id="lockLeft"></div></div>
-      <button class="full" id="sendAnswer" type="submit" ${locked ? 'disabled' : ''}>בדיקה</button>
+      <div class="field"><label for="answer" class="sr-only">התשובה שלכם</label>
+        <input id="answer" autocomplete="off" enterkeyhint="send" placeholder="התשובה שלכם" data-lockable ${locked ? 'disabled' : ''}></div>
+      ${lockBox(locked)}
+      <button class="full" id="sendAnswer" type="submit" data-lockable ${locked ? 'disabled' : ''}>בדיקה</button>
     </form>
-    ${sc.wrong_count ? `<p class="muted small center">ניסיונות שגויים בתחנה: ${sc.wrong_count}. כל טעות נוספת מאריכה את ההמתנה.</p>` : '<p class="muted small center">טעות ראשונה עוברת בלי עונש. מהשנייה, כל טעות נועלת אתכם לזמן הולך וגדל.</p>'}
+    ${hintButton(sc)}
+    <p class="muted small center">${penaltyNote(sc)}</p>
   </div>`;
 }
 
 function wireQuestion(sc) {
   if (sc.kind === 'photo') {
     const inp = document.getElementById('photo'), btn = document.getElementById('sendPhoto');
+    if (!inp) return; // waiting for the judge
     inp.onchange = () => {
       pickedPhoto = inp.files[0] || null;
       if (!pickedPhoto) return;
       const url = URL.createObjectURL(pickedPhoto);
-      document.getElementById('pickText').innerHTML = `<img src="${url}" alt=""><div class="small" style="margin-top:8px">הקישו כדי לצלם שוב</div>`;
+      document.getElementById('pickText').innerHTML = `<img src="${url}" alt="התמונה שצילמתם"><div class="small" style="margin-top:8px">הקישו כדי לצלם שוב</div>`;
       btn.disabled = false;
     };
     btn.onclick = sendPhoto;
+    return;
+  }
+  if (sc.kind === 'choice') {
+    app.querySelectorAll('.opt').forEach((b) => b.onclick = () => sendChoice(sc, +b.dataset.i, b));
     return;
   }
   const form = document.getElementById('answerForm');
@@ -282,28 +420,106 @@ function wireQuestion(sc) {
     document.getElementById('sendAnswer').disabled = true;
     try {
       const r = await rpc('submit_answer', { p_secret: auth.secret, p_token: token, p_answer: val });
-      if (r.result === 'correct') {
-        flash = { kind: 'good', text: '✅ נכון! כל הכבוד. הנה החידה הבאה:' };
-        dropToken();
-        r.scan = null;
-      } else if (r.result === 'wrong') {
-        flash = { kind: 'bad', text: '❌ לא נכון. נסו שוב.' };
-      } else if (r.result === 'locked') {
-        flash = null;
-      } else {
-        flash = null; // stale: another phone of the team got there first
-      }
-      apply(r, true);
-      if (r.result === 'correct') window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (r.result === 'correct') document.getElementById('answer').value = '';
+      handleResult(r);
     } catch (e) { showNetErr(e.message); document.getElementById('sendAnswer').disabled = false; }
     busy = false;
   };
+}
+
+async function sendChoice(sc, i, btn) {
+  if (busy || lockUntil > Date.now()) return;
+  busy = true;
+  app.querySelectorAll('.opt').forEach((x) => { x.disabled = true; });
+  btn.classList.add('picked');
+  try {
+    const r = await rpc('submit_choice', { p_secret: auth.secret, p_token: token, p_round: sc.choice.round, p_choice: i });
+    handleResult(r);
+  } catch (e) {
+    showNetErr(e.message);
+    btn.classList.remove('picked');
+    app.querySelectorAll('.opt').forEach((x) => { x.disabled = false; });
+  }
+  busy = false;
+}
+
+// "נכון!" is already the window's title, so an explanation that starts with it skips the repeat.
+const explainText = (t) => String(t || '').replace(/^\s*נכון\s*[!.]?\s*/, '').trim();
+
+function handleResult(r) {
+  const expl = explainText(r.explain);
+  if (r.result === 'correct') {
+    dropToken();
+    r.scan = null;
+    flash = { kind: 'good', text: r.stage === 'final' ? '✅ נכון! סיימתם את כל התחנות 🎉' : '✅ נכון! כל הכבוד. הנה החידה הבאה:' };
+    apply(r, true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (expl) openModal({ icon: '✅', kind: 'good', title: 'נכון!', body: expl, button: r.stage === 'final' ? 'המשך' : 'לחידה הבאה' });
+  } else if (r.result === 'next_round') {
+    apply(r, true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    openModal({ icon: '✅', kind: 'good', title: 'נכון!', body: expl || 'עוברים לסדרה הבאה.', button: 'לסדרה הבאה' });
+  } else if (r.result === 'wrong') {
+    apply(r, true);
+    const wait = Math.ceil((lockUntil - Date.now()) / 1000);
+    openModal({ icon: '❌', kind: 'bad', title: 'לא נכון!',
+      body: wait > 0 ? `אפשר לנסות שוב בעוד ${secText(wait)}.` : 'נסו שוב.', button: wait > 0 ? 'הבנתי' : 'נסו שוב' });
+  } else {
+    // locked, or stale: another phone of the team already moved on.
+    if (r.result === 'stale') flash = { kind: 'info', text: 'מישהו מהצוות כבר ענה בטלפון אחר. הנה המצב העדכני:' };
+    apply(r, true);
+  }
 }
 
 function dropToken() {
   token = null;
   history.replaceState(null, '', location.pathname);
 }
+
+// ---------------- pop-up window (accessible dialog) ----------------
+const modalRoot = document.getElementById('modal');
+let modalReturn = null, modalFocusAfter = null;
+function openModal({ icon = '', kind = '', title, hideTitle = false, wide = false, body = '', html = '', button = 'סגירה', focusAfter = null }) {
+  if (modalRoot.innerHTML) closeModal(true);
+  modalReturn = document.activeElement;
+  modalFocusAfter = focusAfter;
+  const content = html || (body ? textHtml(body) : '');
+  modalRoot.innerHTML = `<div class="modal-back">
+    <div class="modal pop ${kind} ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="mTitle" ${content ? 'aria-describedby="mBody"' : ''}>
+      ${icon ? `<div class="m-icon" aria-hidden="true">${icon}</div>` : ''}
+      <h2 id="mTitle" class="${hideTitle ? 'sr-only' : ''}">${esc(title)}</h2>
+      ${content ? `<div id="mBody" class="m-body">${content}</div>` : ''}
+      <button type="button" class="full" id="mClose">${esc(button)}</button>
+    </div></div>`;
+  app.inert = true; document.getElementById('below').inert = true;
+  document.body.classList.add('modal-open');
+  document.getElementById('mClose').focus();
+}
+function closeModal(silent) {
+  if (!modalRoot.innerHTML) return;
+  modalRoot.innerHTML = '';
+  app.inert = false; document.getElementById('below').inert = false;
+  document.body.classList.remove('modal-open');
+  if (silent) return;
+  // Back to where the player was, or to the main card if that spot was redrawn.
+  let el = modalFocusAfter && document.getElementById(modalFocusAfter);
+  if (!el || el.disabled) el = modalReturn && document.contains(modalReturn) && !modalReturn.disabled ? modalReturn : null;
+  if (!el) el = app.querySelector('.opt:not(:disabled)') || document.getElementById('mainCard');
+  if (el) el.focus({ preventScroll: el.id === 'mainCard' });
+}
+modalRoot.addEventListener('click', (e) => {
+  if (e.target.id === 'mClose' || e.target.classList.contains('modal-back')) closeModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (!modalRoot.innerHTML) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeModal(); return; }
+  if (e.key === 'Tab') { // keep the focus inside the window
+    const f = [...modalRoot.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])')];
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
 
 // ---------------- photos: unlock now, upload in the background ----------------
 // Pending photos are kept in IndexedDB, so an upload survives the page being
@@ -394,14 +610,13 @@ pumpUploads();
 setInterval(() => {
   const t = document.getElementById('timer');
   if (t && state && state.stage !== 'finished') t.textContent = fmtDuration(elapsedSec());
-  const ll = document.getElementById('lockLeft');
-  if (ll) {
+  const box = document.getElementById('lockBox');
+  if (box && !box.classList.contains('hidden')) {
     const left = Math.ceil((lockUntil - Date.now()) / 1000);
-    if (left > 0) ll.textContent = fmtDuration(left);
-    else if (!document.getElementById('lockBox').classList.contains('hidden')) {
-      document.getElementById('lockBox').classList.add('hidden');
-      document.getElementById('answer').disabled = false;
-      document.getElementById('sendAnswer').disabled = false;
+    if (left > 0) document.getElementById('lockLeft').textContent = fmtDuration(left);
+    else {
+      box.classList.add('hidden');
+      app.querySelectorAll('[data-lockable]').forEach((x) => { x.disabled = false; });
     }
   }
 }, 250);

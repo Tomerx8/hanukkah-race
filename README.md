@@ -22,7 +22,7 @@ Links: players `https://tomerx8.github.io/hanukkah-race/` · TV `…/tv.html` ·
 
 ## Before the game
 
-1. **Stations tab**: write each station's *location riddle* (what leads the team to it), its *task*, and the accepted answers (one per line). Set the circle order so that walking from one station to the next makes sense. Edit the final riddle.
+1. **Stations tab**: write each station's *location riddle* (what leads the team to it) and its *task*. A task is an open question (accepted answers, one per line), a multiple-choice question or a series of them (options one per line, `*` before the right one, an optional `הסבר:` line shown after a right pick, a blank line between questions), or a photo you approve. A riddle or a task can have a picture (upload it in the form), a riddle can have an answer box, and a task can have a hint. Set the circle order so that walking from one station to the next makes sense. Edit the finish message.
 2. **QR tab**: print. Each code is on its own page. Scan every printed code with a phone before hanging it. Hang the **finish** code in the conference room, apart from that room's own station code.
 3. Do a dry run: open the site on your phone, open a team, press start, play a station, then **Reset** (and delete teams) in the admin page.
 
@@ -37,10 +37,13 @@ Links: players `https://tomerx8.github.io/hanukkah-race/` · TV `…/tv.html` ·
 ## Rules built in
 
 - Station links are random, so a team cannot skip ahead or guess the next URL. Scanning another team's station shows "not your station".
-- First wrong answer is free; each further miss locks the team for 20s, 40s, 80s… up to 5 minutes (editable).
-- Answers ignore spaces, niqqud, punctuation and final letters. An answer that is only a number also matches a sentence containing it.
+- A wrong answer pops up "לא נכון!" and makes the team wait before the next try. Each station sets its own wait: one for the first miss and one for every later miss (for example 5s and 10s, or 0 for no wait).
+- Answers ignore spaces, niqqud, punctuation and final letters, and one extra word is fine (a surname, say). An answer that is only a number also matches a sentence containing it.
+- Multiple choice: the right answers stay on the server. In a series, each right pick shows its explanation and opens the next question; a phone that is behind its teammates' phone is simply brought up to date.
+- The answer box under a location riddle only confirms the team is on the right track. Scanning the station's QR works either way.
 - Photo tasks wait for the admin: the team sees "waiting for the judge" until you approve, and gets a retake form if you reject. The photo upload keeps retrying, even across page reloads.
-- Starting stations: teams are spread round-robin over the stations in registration order (11 teams on 8 stations → 1-2 per station). You can set a team's start station by hand before the start.
+- Starting stations: teams are spread round-robin over the stations in registration order (11 teams on 7 stations → 1-2 per station). You can set a team's start station by hand before the start.
+- The real riddles and answers live only in the database, never in this public repository.
 
 ## Run locally
 
