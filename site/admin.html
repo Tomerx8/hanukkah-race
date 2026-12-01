@@ -351,12 +351,28 @@ function renderStations(el) {
   };
 }
 
+// An explanation is written as lines that start with "הסבר:", in the answers box of an
+// open question and under the options of a multiple-choice question.
+const EXPLAIN_RE = /^הסבר\s*:\s*/;
+const explainLines = (t) => (t ? String(t).split('\n').map((l) => 'הסבר: ' + l) : []);
+// Open question: the answers, one per line, then the explanation lines.
+function answersToText(st) {
+  return [...(st.answers || []), ...explainLines(st.explanation)].join('\n');
+}
+function textToAnswers(text) {
+  const answers = [], ex = [];
+  for (const l of text.split('\n').map((x) => x.trim()).filter(Boolean)) {
+    if (EXPLAIN_RE.test(l)) ex.push(l.replace(EXPLAIN_RE, '')); else answers.push(l);
+  }
+  return { answers, explanation: ex.join('\n') };
+}
+
 // Multiple choice as text: one option per line, "*" marks the right one,
 // a line that starts with "הסבר:" is shown after a right pick, a blank line starts the next round.
 function roundsToText(rounds) {
   return (rounds || []).map((r) => [
     ...(r.options || []).map((o, i) => (i === r.correct ? '* ' : '') + o),
-    ...(r.explain ? ['הסבר: ' + String(r.explain).replace(/\n/g, ' ')] : [])
+    ...explainLines(r.explain)
   ].join('\n')).join('\n\n');
 }
 function textToRounds(text) {
@@ -367,7 +383,7 @@ function textToRounds(text) {
     const r = { options: [], correct: null, explain: '' }, ex = [];
     let stars = 0;
     for (const l of lines) {
-      if (/^הסבר\s*:/.test(l)) ex.push(l.replace(/^הסבר\s*:\s*/, ''));
+      if (EXPLAIN_RE.test(l)) ex.push(l.replace(EXPLAIN_RE, ''));
       else if (l.startsWith('*')) { stars++; r.correct = r.options.length; r.options.push(l.slice(1).trim()); }
       else r.options.push(l);
     }
@@ -394,7 +410,7 @@ function wireStationForm(f, el) {
       active: f.elements.active.checked,
       location_riddle: g('riddle'), riddle_image: g('riddle_image'), riddle_answers: lines('riddle_answers'),
       question: g('question'), image: g('image'), hint: g('hint'),
-      answers: lines('answers'), rounds: [],
+      ...textToAnswers(g('answers')), rounds: [],
       penalty_first: Math.max(0, Math.round(+g('penalty_first') || 0)), penalty_next: Math.max(0, Math.round(+g('penalty_next') || 0))
     };
     if (kind === 'text' && !st.answers.length) { toast('הוסיפו לפחות תשובה נכונה אחת', 'bad'); return; }
@@ -479,9 +495,9 @@ function stationForm(st, i) {
     <fieldset class="part"><legend>❓ המשימה: מה מופיע כשסורקים את הקוד בתחנה</legend>
       <div class="field"><label>טקסט המשימה</label><textarea name="question" rows="${rowsFor(st.question)}">${esc(st.question)}</textarea></div>
       ${imgField('image', st.image, 'תמונה למשימה (לא חובה)')}
-      <div class="field k-text"><label>✅ תשובות נכונות, אחת בכל שורה. רווחים, ניקוד, פיסוק ואותיות סופיות לא משנים, ומילה אחת נוספת מתקבלת (שם משפחה, למשל). תשובה שהיא רק מספר מתקבלת גם בתוך משפט ("בשנת 63").</label>
-        <textarea name="answers" rows="${rowsFor((st.answers || []).join('\n'))}" dir="auto">${esc((st.answers || []).join('\n'))}</textarea></div>
-      <div class="field k-choice"><label>🔘 אפשרויות: אחת בכל שורה, עם כוכבית * בתחילת האפשרות הנכונה. שורה שמתחילה ב"הסבר:" מופיעה בחלון "נכון!" אחרי בחירה נכונה (לא חובה). בסדרה של כמה שאלות, שורה ריקה מפרידה בין השאלות.</label>
+      <div class="field k-text"><label>✅ תשובות נכונות, אחת בכל שורה. רווחים, ניקוד, פיסוק ואותיות סופיות לא משנים, ומילה אחת נוספת מתקבלת (שם משפחה, למשל). תשובה שהיא רק מספר מתקבלת גם בתוך משפט ("בשנת 63"). שורה שמתחילה ב"הסבר:" אינה תשובה: היא מופיעה בחלון "נכון!" אחרי תשובה נכונה (לא חובה).</label>
+        <textarea name="answers" rows="${rowsFor(answersToText(st))}" dir="auto">${esc(answersToText(st))}</textarea></div>
+      <div class="field k-choice"><label>🔘 אפשרויות: אחת בכל שורה, עם כוכבית * בתחילת האפשרות הנכונה. שורה שמתחילה ב"הסבר:" מופיעה בחלון "נכון!" אחרי בחירה נכונה (לא חובה), גם בשאלה אחת וגם אחרי כל שאלה בסדרה. בסדרה של כמה שאלות, שורה ריקה מפרידה בין השאלות.</label>
         <textarea name="rounds" rows="${rowsFor(roundsToText(st.rounds), 6)}">${esc(roundsToText(st.rounds))}</textarea></div>
       <div class="grid2 k-pen">
         <div class="field"><label>⏱ המתנה אחרי טעות ראשונה (שניות, 0 = בלי עונש)</label><input name="penalty_first" type="number" min="0" value="${st.penalty_first ?? 5}"></div>

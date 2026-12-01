@@ -89,6 +89,21 @@ async function solve(secret, s) {
   await admin.screenshot({ path: SHOTS + '/20-admin-before.png', fullPage: true });
   assert(true, 'admin login rejects wrong password, accepts right one');
 
+  // an explanation for an open question, written as a "הסבר:" line in its answers box
+  await admin.click('text=תחנות וחידות');
+  await admin.waitForSelector('form.station');
+  const tf = await admin.$('form.station[data-kind=text]');
+  const tfid = await tf.getAttribute('data-id');
+  const ansBox = await tf.$('textarea[name=answers]');
+  const ansOnly = (await ansBox.inputValue()).split('\n').filter((l) => !/^\s*הסבר/.test(l)).join('\n');
+  await ansBox.fill(ansOnly + '\nהסבר: הסבר לבדיקה');
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await tf.$('button[type=submit]')).click()]);
+  const ts = (await api('admin_overview', { p_pw: PW })).stations.find((s) => String(s.id) === tfid);
+  assert(ts.explanation === 'הסבר לבדיקה' && ts.answers.join('\n') === ansOnly.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'),
+    'an open question takes the "הסבר:" line as its explanation, and the answers stay as they were');
+  await admin.click('text=ניהול המשחק');
+  await admin.waitForSelector('#start');
+
   await admin.click('#start');
   await admin.waitForSelector('text=רץ');
   assert(true, 'admin started the game');
@@ -251,6 +266,12 @@ async function solve(secret, s) {
       const a = s.answers[s.answers.length - 1];
       const typed = /^\d+$/.test(a) ? `התשובה היא ${a}!` : ` ${a.toUpperCase()}. `;
       await p1.fill('#answer', typed); await p1.click('#sendAnswer');
+      if (s.explanation) {
+        await modalTitle(p1, 'נכון!');
+        assert((await p1.textContent('#mBody')).includes(s.explanation), 'a right answer to an open question pops "נכון!" with its explanation');
+        await shot(p1, '53-text-right-explained.png');
+        await closeModal(p1);
+      }
     }
     const label = i + 1 < team.route.length ? `החידה שמובילה לתחנה ${i + 2}` : 'סוף המסלול';
     await p1.waitForSelector(`text=${label}`);
