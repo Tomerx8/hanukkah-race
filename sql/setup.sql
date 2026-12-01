@@ -81,6 +81,7 @@ create table if not exists game.stations (
   image           text,                       -- picture shown with the task
   hint            text,                       -- optional hint behind a "רמז" button
   explanation     text,                       -- open question: shown in the "נכון!" window after a right answer
+  explain_image   text,                       -- picture in the "נכון!" window once the task is solved
   location_riddle text not null default '',
   riddle_image    text,                       -- picture shown with the location riddle
   riddle_answers  text[] not null default '{}', -- optional answer box under the location riddle
@@ -143,6 +144,7 @@ alter table game.stations add column if not exists penalty_next int not null def
 alter table game.stations add column if not exists image text;
 alter table game.stations add column if not exists hint text;
 alter table game.stations add column if not exists explanation text;
+alter table game.stations add column if not exists explain_image text;
 alter table game.stations add column if not exists riddle_image text;
 alter table game.stations add column if not exists riddle_answers text[] not null default '{}';
 alter table game.stations drop constraint if exists stations_kind_check;
@@ -403,7 +405,8 @@ begin
      where team_id = t.id and station_id = stn.id;
     update game.teams set step = step + 1 where id = t.id;
     return game.team_json(t.id)
-      || jsonb_build_object('result', 'correct', 'explain', nullif(btrim(coalesce(stn.explanation, '')), ''));
+      || jsonb_build_object('result', 'correct', 'explain', nullif(btrim(coalesce(stn.explanation, '')), ''),
+                            'explain_image', stn.explain_image);
   end if;
 
   -- Each station sets its own wait: one for the first miss, another for every later one.
@@ -452,7 +455,8 @@ begin
       update game.progress set solved_at = now(), locked_until = null, round = p.round + 1
        where team_id = t.id and station_id = stn.id;
       update game.teams set step = step + 1 where id = t.id;
-      return game.team_json(t.id) || jsonb_build_object('result', 'correct', 'explain', expl);
+      return game.team_json(t.id)
+        || jsonb_build_object('result', 'correct', 'explain', expl, 'explain_image', stn.explain_image);
     end if;
     update game.progress set round = p.round + 1, locked_until = null
      where team_id = t.id and station_id = stn.id;
@@ -717,6 +721,10 @@ begin
     image           = nullif(btrim(coalesce(p_station->>'image', '')), ''),
     hint            = nullif(btrim(coalesce(p_station->>'hint', '')), ''),
     explanation     = case when v_kind = 'text' then nullif(btrim(coalesce(p_station->>'explanation', '')), '') end,
+    -- An admin page from before this field existed does not send it: keep the picture then.
+    explain_image   = case when v_kind = 'photo' then null
+                           when p_station ? 'explain_image' then nullif(btrim(coalesce(p_station->>'explain_image', '')), '')
+                           else explain_image end,
     location_riddle = coalesce(p_station->>'location_riddle', ''),
     riddle_image    = nullif(btrim(coalesce(p_station->>'riddle_image', '')), ''),
     riddle_answers  = coalesce(array(select jsonb_array_elements_text(p_station->'riddle_answers')), '{}'),

@@ -40,6 +40,16 @@ async function solve(secret, s) {
   const modalTitle = async (page, text) => page.waitForSelector(`.modal h2:has-text("${text}")`);
   // Screens animate in for half a second; wait so the picture shows them settled.
   const shot = async (page, name, fullPage = false) => { await page.waitForTimeout(650); await page.screenshot({ path: SHOTS + '/' + name, fullPage }); };
+  // The station's picture in the "נכון!" window has loaded and fits on the phone's screen.
+  const pictureInWindow = async (where, name) => {
+    await p1.waitForFunction(() => { const im = document.querySelector('.modal .m-img.explain'); return im && im.complete && im.naturalWidth > 0; });
+    const fits = await p1.evaluate(() => {
+      const m = document.querySelector('.modal').getBoundingClientRect();
+      return m.top >= 0 && m.bottom <= innerHeight && document.querySelector('.modal').scrollHeight <= document.querySelector('.modal').clientHeight;
+    });
+    await shot(p1, name);
+    assert(fits, `the "נכון!" window shows the station's picture, all of it on the screen with its button (${where})`);
+  };
   const closeModal = async (page) => { await page.click('#mClose'); await page.waitForSelector('.modal', { state: 'detached' }); };
 
   // --- registration
@@ -80,7 +90,8 @@ async function solve(secret, s) {
   await tv.waitForTimeout(500);
   await tv.screenshot({ path: SHOTS + '/10-tv-lobby.png' });
   const admin = await adminCtx.newPage();
-  admin.on('dialog', (d) => d.accept());
+  const dialogs = []; let acceptDialogs = true;
+  admin.on('dialog', (d) => { dialogs.push(d.message()); acceptDialogs ? d.accept() : d.dismiss(); });
   await admin.goto(BASE + 'admin.html');
   await admin.fill('#pw', 'wrongpass'); await admin.click('#lf button');
   await admin.waitForSelector('text=סיסמה שגויה');
@@ -101,6 +112,24 @@ async function solve(secret, s) {
   const ts = (await api('admin_overview', { p_pw: PW })).stations.find((s) => String(s.id) === tfid);
   assert(ts.explanation === 'הסבר לבדיקה' && ts.answers.join('\n') === ansOnly.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'),
     'an open question takes the "הסבר:" line as its explanation, and the answers stay as they were');
+  // a picture for the "נכון!" window: on that open question and on the first multiple-choice task
+  const picIds = [];
+  for (const sel of [`form.station[data-id="${tfid}"]`, 'form.station[data-kind=choice]']) {
+    const form = await admin.waitForSelector(sel);
+    const id = await form.getAttribute('data-id');
+    picIds.push(id);
+    await (await form.$('input[data-up=explain_image]')).setInputFiles(__dirname + '/sample.jpg');
+    await admin.waitForSelector(`form.station[data-id="${id}"] .k-solve >> text=הועלתה`, { timeout: 15000 });
+    await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_overview')),
+      admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await form.$('button[type=submit]')).click()]);
+    await admin.waitForTimeout(200);
+  }
+  const pics = (await api('admin_overview', { p_pw: PW })).stations.filter((s) => picIds.includes(String(s.id)));
+  assert(pics.length === 2 && pics.every((s) => /^stations\//.test(s.explain_image)) && pics.some((s) => s.explanation === 'הסבר לבדיקה'),
+    'a picture for the "נכון!" window is uploaded and saved from the station form (the explanation stays)');
+  const photoPic = await admin.$('form.station[data-kind=photo] .k-solve');
+  if (photoPic) assert(!(await photoPic.isVisible()), 'a photo task has no "נכון!" picture field (the judge approves it)');
+  await admin.screenshot({ path: SHOTS + '/27-admin-explain-picture.png', fullPage: true });
   await admin.click('text=ניהול המשחק');
   await admin.waitForSelector('#start');
 
@@ -217,9 +246,11 @@ async function solve(secret, s) {
         }
         await p1.click(`.opt[data-i="${right}"]`);
         const explain = (s.rounds[r].explain || '').replace(/^\s*נכון\s*[!.]?\s*/, '');
-        if (r < total - 1 || explain) {
+        const picture = r === total - 1 && s.explain_image;
+        if (r < total - 1 || explain || picture) {
           await modalTitle(p1, 'נכון!');
           if (explain) assert((await p1.textContent('#mBody')).includes(explain.slice(0, 20)), `right pick pops "נכון!" with its explanation (round ${r + 1})`);
+          if (picture) await pictureInWindow(`after the last right pick of ${tag}`, '44-choice-right-picture.png');
           if (r === 0) await shot(p1, `42-choice-right-${tag}.png`);
           await closeModal(p1);
         }
@@ -266,9 +297,10 @@ async function solve(secret, s) {
       const a = s.answers[s.answers.length - 1];
       const typed = /^\d+$/.test(a) ? `התשובה היא ${a}!` : ` ${a.toUpperCase()}. `;
       await p1.fill('#answer', typed); await p1.click('#sendAnswer');
-      if (s.explanation) {
+      if (s.explanation || s.explain_image) {
         await modalTitle(p1, 'נכון!');
-        assert((await p1.textContent('#mBody')).includes(s.explanation), 'a right answer to an open question pops "נכון!" with its explanation');
+        if (s.explanation) assert((await p1.textContent('#mBody')).includes(s.explanation), 'a right answer to an open question pops "נכון!" with its explanation');
+        if (s.explain_image) await pictureInWindow(`after the right answer to ${tag}`, '54-text-right-picture.png');
         await shot(p1, '53-text-right-explained.png');
         await closeModal(p1);
       }
@@ -385,6 +417,28 @@ async function solve(secret, s) {
   await admin.waitForSelector('text=בדיוק אחת מסומנת בכוכבית');
   assert(true, 'choices with no * are refused with a clear message');
   await admin.waitForTimeout(300);
+
+  // a "נכון! ..." line typed among the options was most likely meant for the "נכון!" window: ask first
+  const fcid = await f.getAttribute('data-id');
+  const roundsSaved = JSON.stringify(ov.stations.find((s) => String(s.id) === fcid).rounds);
+  acceptDialogs = false;
+  await roundsBox.fill(roundsText + '\nנכון! השחקן לבדיקה.');
+  await (await f.$('button[type=submit]')).click();
+  await admin.waitForTimeout(600);
+  acceptDialogs = true;
+  const roundsNow = JSON.stringify((await api('admin_overview', { p_pw: PW })).stations.find((s) => String(s.id) === fcid).rounds);
+  assert(dialogs.some((m) => m.includes('נכון! השחקן לבדיקה') && m.includes('הסבר:')) && roundsNow === roundsSaved,
+    'a "נכון! ..." line among the options asks first (start it with "הסבר:"), and Cancel saves nothing');
+
+  // an admin page from before the "נכון!" picture existed does not send it: the picture stays
+  const withPic = ov.stations.find((s) => s.explain_image);
+  const { explain_image: keptPic, ...oldPage } = withPic;
+  await api('admin_save_station', { p_pw: PW, p_station: oldPage });
+  const again = (await api('admin_overview', { p_pw: PW })).stations.find((s) => s.id === withPic.id);
+  assert(JSON.stringify(again) === JSON.stringify(withPic), 'saving from an older admin page (no picture field) keeps the "נכון!" picture and every other field');
+  await api('admin_save_station', { p_pw: PW, p_station: { ...withPic, explain_image: '' } });
+  assert(!(await api('admin_overview', { p_pw: PW })).stations.find((s) => s.id === withPic.id).explain_image, 'removing the "נכון!" picture in the form clears it');
+  await api('admin_save_station', { p_pw: PW, p_station: withPic });
 
   // upload a picture to a task
   await admin.click('text=תחנות וחידות');

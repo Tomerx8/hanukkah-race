@@ -30,7 +30,7 @@
   .imgf .thumb { width: 76px; height: 76px; object-fit: cover; border-radius: 9px; background: #000; cursor: zoom-in; border: 1px solid var(--line); }
   .imgf .upbtn { border: 1px solid var(--line); color: var(--text); background: transparent; }
   form.station[data-kind=photo] .k-text, form.station[data-kind=photo] .k-choice, form.station[data-kind=photo] .k-pen,
-  form.station[data-kind=text] .k-choice, form.station[data-kind=choice] .k-text { display: none; }
+  form.station[data-kind=text] .k-choice, form.station[data-kind=choice] .k-text, form.station[data-kind=photo] .k-solve { display: none; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
   .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
@@ -398,6 +398,13 @@ function textToRounds(text) {
   return rounds;
 }
 
+// A line like "נכון! זה היה ..." among the answers or options was most likely meant
+// for the "נכון!" window, which takes lines that start with "הסבר:".
+function strayExplainOk(lines, becomes) {
+  const odd = lines.find((l) => /^נכון\s*[!.:]\s*\S/.test(l));
+  return !odd || confirm(`השורה "${odd}" ${becomes}.\nכדי שהיא תופיע בחלון "נכון!" אחרי תשובה נכונה, כתבו בתחילתה "הסבר:".\n\nלשמור בכל זאת?`);
+}
+
 function wireStationForm(f, el) {
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -409,13 +416,16 @@ function wireStationForm(f, el) {
       id: f.dataset.id ? +f.dataset.id : null, position: +g('position') || 0, name: g('name').trim(), kind,
       active: f.elements.active.checked,
       location_riddle: g('riddle'), riddle_image: g('riddle_image'), riddle_answers: lines('riddle_answers'),
-      question: g('question'), image: g('image'), hint: g('hint'),
+      question: g('question'), image: g('image'), hint: g('hint'), explain_image: g('explain_image'),
       ...textToAnswers(g('answers')), rounds: [],
       penalty_first: Math.max(0, Math.round(+g('penalty_first') || 0)), penalty_next: Math.max(0, Math.round(+g('penalty_next') || 0))
     };
     if (kind === 'text' && !st.answers.length) { toast('הוסיפו לפחות תשובה נכונה אחת', 'bad'); return; }
+    if (kind === 'text' && !strayExplainOk(st.answers, 'תיחשב תשובה נכונה')) return;
     if (kind === 'choice') {
       try { st.rounds = textToRounds(g('rounds')); } catch (er) { toast(er.message, 'bad'); return; }
+      const wrongOptions = st.rounds.flatMap((r) => r.options.filter((o, i) => i !== r.correct));
+      if (!strayExplainOk(wrongOptions, 'תופיע לצוותים כאפשרות בחירה')) return;
     }
     await call('admin_save_station', { p_station: st });
     toast(st.id ? 'התחנה נשמרה' : 'התחנה נוספה');
@@ -459,8 +469,8 @@ function setImg(box, val) {
   box.querySelector('[data-rm]').classList.toggle('hidden', !val);
 }
 
-function imgField(name, val, label) {
-  return `<div class="field imgf"><label>${label}</label>
+function imgField(name, val, label, cls = '') {
+  return `<div class="field imgf ${cls}"><label>${label}</label>
     <input type="hidden" name="${name}" value="${esc(val || '')}">
     <div class="row">
       <img class="thumb ${val ? '' : 'hidden'}" src="${val ? esc(mediaUrl(val)) : ''}" alt="התמונה הנוכחית (הקישו להגדלה)">
@@ -499,6 +509,7 @@ function stationForm(st, i) {
         <textarea name="answers" rows="${rowsFor(answersToText(st))}" dir="auto">${esc(answersToText(st))}</textarea></div>
       <div class="field k-choice"><label>🔘 אפשרויות: אחת בכל שורה, עם כוכבית * בתחילת האפשרות הנכונה. שורה שמתחילה ב"הסבר:" מופיעה בחלון "נכון!" אחרי בחירה נכונה (לא חובה), גם בשאלה אחת וגם אחרי כל שאלה בסדרה. בסדרה של כמה שאלות, שורה ריקה מפרידה בין השאלות.</label>
         <textarea name="rounds" rows="${rowsFor(roundsToText(st.rounds), 6)}">${esc(roundsToText(st.rounds))}</textarea></div>
+      ${imgField('explain_image', st.explain_image, '🖼 תמונה לחלון "נכון!" (לא חובה): מופיעה כשהצוות פותר את המשימה, יחד עם ההסבר אם יש', 'k-solve')}
       <div class="grid2 k-pen">
         <div class="field"><label>⏱ המתנה אחרי טעות ראשונה (שניות, 0 = בלי עונש)</label><input name="penalty_first" type="number" min="0" value="${st.penalty_first ?? 5}"></div>
         <div class="field"><label>⏱ המתנה אחרי כל טעות נוספת (שניות)</label><input name="penalty_next" type="number" min="0" value="${st.penalty_next ?? 10}"></div>

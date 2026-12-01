@@ -57,6 +57,7 @@
   .modal.bad h2 { color: var(--bad); }
   .modal .m-body { font-size: 19px; margin: 0 0 18px; }
   .modal .m-img { display: block; width: 100%; height: auto; border-radius: 12px; margin-bottom: 14px; }
+  .modal .m-img.explain { width: auto; max-width: 100%; max-height: 45vh; margin: 0 auto 14px; }
   .modal.wide { max-width: 720px; padding: 12px 12px 14px; }
   body.modal-open { overflow: hidden; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
@@ -454,7 +455,10 @@ function handleResult(r) {
     flash = { kind: 'good', text: r.stage === 'final' ? '✅ נכון! סיימתם את כל התחנות 🎉' : '✅ נכון! כל הכבוד. הנה החידה הבאה:' };
     apply(r, true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (expl) openModal({ icon: '✅', kind: 'good', title: 'נכון!', body: expl, button: r.stage === 'final' ? 'המשך' : 'לחידה הבאה' });
+    // The station may also have a picture for this window (the text below it says what it shows).
+    const img = r.explain_image ? `<img class="m-img explain" src="${esc(mediaUrl(r.explain_image))}" alt="">` : '';
+    if (expl || img) openModal({ icon: '✅', kind: 'good', title: 'נכון!', html: img + (expl ? textHtml(expl) : ''),
+      button: r.stage === 'final' ? 'המשך' : 'לחידה הבאה' });
   } else if (r.result === 'next_round') {
     apply(r, true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
