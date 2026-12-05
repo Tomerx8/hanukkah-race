@@ -7,6 +7,7 @@ const SHOTS = process.env.SHOTS || __dirname + '/shots';
 
 fs.mkdirSync(SHOTS, { recursive: true });
 const PW = 'chanuka1';
+const PEN = 4;   // seconds of waiting per hint in this test (the game's default is 15)
 
 async function api(fn, args = {}) {
   const r = await fetch(BASE + 'rest/v1/rpc/' + fn, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
@@ -51,6 +52,14 @@ async function solve(secret, s) {
     assert(fits, `the "נכון!" window shows the station's picture, all of it on the screen with its button (${where})`);
   };
   const closeModal = async (page) => { await page.click('#mClose'); await page.waitForSelector('.modal', { state: 'detached' }); };
+  // A hint asks first ("לפתוח את הרמז?"); agree, and the hint shows.
+  const openHint = async (btn, text) => {
+    await p1.click(btn);
+    await modalTitle(p1, 'לפתוח את הרמז?');
+    await p1.click('#mClose');
+    await modalTitle(p1, 'רמז');
+    return (await p1.textContent('#mBody')).includes(text);
+  };
 
   // --- registration
   const p1 = await phone.newPage();
@@ -78,8 +87,8 @@ async function solve(secret, s) {
   await p2.waitForSelector('text=מוכנים?');
   assert(true, 'second phone joined the same team with the team code');
 
-  // 10 more teams via API -> 11 teams
-  const names = ['סביבונים', 'לביבות', 'הפכים', 'נס גדול', 'השמש', 'סופגניות', 'יהודה', 'החשמונאים', 'נרות', 'מודיעין'];
+  // 9 more teams via API -> 10 teams
+  const names = ['סביבונים', 'לביבות', 'הפכים', 'נס גדול', 'השמש', 'סופגניות', 'יהודה', 'החשמונאים', 'נרות'];
   const secrets = {};
   for (const [i, n] of names.entries()) secrets[n] = (await api('join_team', { p_name: n, p_pin: String(1000 + i), p_create: true })).secret;
 
@@ -108,7 +117,10 @@ async function solve(secret, s) {
   const ansBox = await tf.$('textarea[name=answers]');
   const ansOnly = (await ansBox.inputValue()).split('\n').filter((l) => !/^\s*הסבר/.test(l)).join('\n');
   await ansBox.fill(ansOnly + '\nהסבר: הסבר לבדיקה');
-  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await tf.$('button[type=submit]')).click()]);
+  // the page reloads its data after a save and draws the forms again: wait for that before the next step
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_overview')),
+    admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await tf.$('button[type=submit]')).click()]);
+  await admin.waitForTimeout(250);
   const ts = (await api('admin_overview', { p_pw: PW })).stations.find((s) => String(s.id) === tfid);
   assert(ts.explanation === 'הסבר לבדיקה' && ts.answers.join('\n') === ansOnly.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'),
     'an open question takes the "הסבר:" line as its explanation, and the answers stay as they were');
@@ -130,25 +142,113 @@ async function solve(secret, s) {
   const photoPic = await admin.$('form.station[data-kind=photo] .k-solve');
   if (photoPic) assert(!(await photoPic.isVisible()), 'a photo task has no "נכון!" picture field (the judge approves it)');
   await admin.screenshot({ path: SHOTS + '/27-admin-explain-picture.png', fullPage: true });
+
+  // Change one station's form and save it (the page reloads its data after a save).
+  const saveStation = async (id, change) => {
+    const form = await admin.waitForSelector(`form.station[data-id="${id}"]`);
+    await change(form);
+    await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_overview')),
+      admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await form.$('button[type=submit]')).click()]);
+    await admin.waitForTimeout(250);
+  };
+  let ov0 = await api('admin_overview', { p_pw: PW });
+  const byPos = [...ov0.stations].sort((a, b) => a.position - b.position || a.id - b.id);
+
+  // --- hints: the wait for each hint is set on the stations page
+  assert(await admin.inputValue('#hintPen') === String(ov0.settings.hint_penalty_sec), `the stations page shows the wait for a hint (${ov0.settings.hint_penalty_sec}s)`);
+  await admin.fill('#hintPen', String(PEN));
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_save_settings') && x.ok()), admin.click('#saveHintPen')]);
+  await admin.waitForSelector(`text=נשמר: ${PEN} שניות לכל רמז`);
+  await admin.waitForTimeout(300);
+  assert((await api('admin_overview', { p_pw: PW })).settings.hint_penalty_sec === PEN, `the wait for a hint is changed there (${PEN}s for this test)`);
+
+  // H: an open question with a riddle hint and a task hint (both at one station: the waits add up).
+  // M: a station whose riddle hint appears only after a right answer in the riddle's box.
+  const H = byPos.find((x) => x.active && x.kind === 'text' && x.hint) || byPos.find((x) => String(x.id) === tfid);
+  const M = byPos.find((x) => x.active && x.id !== H.id && x.kind !== 'photo' && (x.riddle_answers || []).length)
+         || byPos.find((x) => x.active && x.id !== H.id && x.kind !== 'photo');
+  const RH = 'רמז לחידת המיקום לבדיקה', TH = 'רמז למשימה לבדיקה', MH = 'רמז שמופיע רק אחרי התשובה';
+  await saveStation(H.id, async (f) => {
+    await (await f.$('textarea[name=riddle_hint]')).fill(RH);
+    if (!H.hint) await (await f.$('textarea[name=hint]')).fill(TH);
+  });
+  await saveStation(M.id, async (f) => {
+    if (!(M.riddle_answers || []).length) await (await f.$('textarea[name=riddle_answers]')).fill('תשובה לבדיקה');
+    await (await f.$('textarea[name=riddle_hint]')).fill(MH);
+    await (await f.$('input[name=riddle_hint_after_answer]')).check();
+  });
+  ov0 = await api('admin_overview', { p_pw: PW });
+  const sH = ov0.stations.find((x) => x.id === H.id), sM = ov0.stations.find((x) => x.id === M.id);
+  assert(sH.riddle_hint === RH && sH.hint && !sH.riddle_hint_after_answer && sM.riddle_hint === MH && sM.riddle_hint_after_answer === true,
+    'a riddle hint, and the mark "show it only after a right answer", are saved from the station form');
+  await (await admin.$(`form.station[data-id="${M.id}"]`)).screenshot({ path: SHOTS + '/28-admin-station-form.png' });
+
+  // D: a plain station turned off before the start
+  const photoSt = byPos.find((x) => x.kind === 'photo');
+  const roles = new Set([Number(tfid), Number(picIds[1]), photoSt && photoSt.id, H.id, M.id]);
+  const D = byPos.filter((x) => x.active && !roles.has(x.id) && !x.riddle_image).pop();
+  if (D) {
+    await saveStation(D.id, async (f) => (await f.$('input[name=active]')).uncheck());
+    assert(!(await api('admin_overview', { p_pw: PW })).stations.find((x) => x.id === D.id).active
+      && await admin.isVisible(`form.station[data-id="${D.id}"] .pill.bad`), `unchecking "פעילה" turns a station off ("${D.name}")`);
+  }
+  // "לא ברצף עם": a pair of stations no team goes between directly
+  const usable = byPos.filter((x) => x.active && (!D || x.id !== D.id));
+  const X = photoSt && usable.includes(photoSt) ? photoSt : usable[0];
+  const Y = usable.find((x) => x.id === Number(tfid) && x.id !== X.id) || usable.find((x) => x.id !== X.id);
+  await saveStation(X.id, async (f) => (await f.$(`input[name=apart][value="${Y.id}"]`)).check());
+  ov0 = await api('admin_overview', { p_pw: PW });
+  assert(ov0.stations.find((x) => x.id === X.id).apart.includes(Y.id) && ov0.stations.find((x) => x.id === Y.id).apart.includes(X.id)
+    && await admin.isChecked(`form.station[data-id="${Y.id}"] input[name=apart][value="${X.id}"]`),
+    '"לא ברצף עם" marks the pair on both stations, and both forms show it');
+
   await admin.click('text=ניהול המשחק');
   await admin.waitForSelector('#start');
+  // a start station picked by hand for one team
+  const me0 = ov0.teams.find((t) => t.name === 'המכבים המהירים');
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_team') && x.ok()),
+    admin.selectOption(`select[data-start="${me0.id}"]`, String(H.id))]);
+  await admin.waitForTimeout(300);
+  assert((await api('admin_overview', { p_pw: PW })).teams.find((t) => t.id === me0.id).start_station === H.id, 'the admin picks a start station for a team');
 
-  await admin.click('#start');
+  const [startResp] = await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_start')), admin.click('#start')]);
+  const started = await startResp.json();
   await admin.waitForSelector('text=רץ');
-  assert(true, 'admin started the game');
+  assert(started.ok, `admin started the game (routes drawn in ${started.ms}ms, level ${started.level})`);
 
   // registration closed after start
   let closed = false;
   try { await api('join_team', { p_name: 'מאחרים', p_pin: '1234', p_create: true }); } catch (e) { closed = /REGISTRATION_CLOSED/.test(e.message); }
   assert(closed, 'new teams cannot register after the start');
 
-  // --- routes: rotated starts
+  // --- routes: a random order for every team, under the rules
   let ov = await api('admin_overview', { p_pw: PW });
-  const n = ov.stations.filter((s) => s.active).length;
-  const starts = ov.teams.map((t) => t.route[0]);
-  const counts = {}; starts.forEach((s) => counts[s] = (counts[s] || 0) + 1);
-  assert(Object.keys(counts).length === n && Math.max(...Object.values(counts)) === 2, `11 teams spread over ${n} starting stations (1-2 per station): ${JSON.stringify(Object.values(counts))}`);
-  assert(ov.teams.every((t) => new Set(t.route).size === n), `every route visits all ${n} stations once`);
+  const activeIds = ov.stations.filter((s) => s.active).map((s) => s.id);
+  const n = activeIds.length;
+  const routes = ov.teams.map((t) => t.route), T = routes.length;
+  assert(T === 10 && routes.every((r) => r.length === n && activeIds.every((id) => r.includes(id))), `each of the ${T} teams has a route through the ${n} active stations`);
+  if (D) assert(routes.every((r) => !r.includes(D.id)), 'no route goes to the station that is off');
+  assert(new Set(routes.map(String)).size === T, 'no two teams have the same order');
+  const apartOf = Object.fromEntries(ov.stations.map((s) => [s.id, s.apart || []]));
+  assert(routes.every((r) => r.every((x, k) => k === 0 || !apartOf[r[k - 1]].includes(x))), 'no route has a "לא ברצף" pair one right after the other');
+  assert(ov.teams.find((t) => t.id === me0.id).route[0] === H.id, 'the start station picked by hand is kept');
+  const cap = Math.ceil(T / n);
+  let spreadOk = true, convoyOk = true;
+  for (let k = 0; k < n; k++) {
+    const c = {}; routes.forEach((r) => c[r[k]] = (c[r[k]] || 0) + 1);
+    if (Math.max(...Object.values(c)) > cap) spreadOk = false;
+    const pairs = k < n - 1 ? routes.map((r) => r[k] + '>' + r[k + 1]) : [];
+    if (new Set(pairs).size !== pairs.length) convoyOk = false;
+  }
+  if (started.level === 1) {
+    assert(spreadOk, `at every stage at most ${cap} teams look for the same station`);
+    assert(convoyOk, 'teams at the same station at the same time go on to different stations');
+  } else assert(true, `the routes needed relaxed rules (level ${started.level})`);
+  if (D) {
+    let refused = false;
+    try { await api('admin_save_station', { p_pw: PW, p_station: { ...ov.stations.find((s) => s.id === D.id), active: true } }); } catch (e) { refused = /ACTIVE_WHILE_RUNNING/.test(e.message); }
+    assert(refused, 'a station cannot be turned on or off in the middle of a game');
+  }
 
   const team = ov.teams.find((t) => t.name === 'המכבים המהירים');
   const st = Object.fromEntries(ov.stations.map((s) => [s.id, s]));
@@ -170,6 +270,7 @@ async function solve(secret, s) {
 
   const secret1 = await p1.evaluate(() => JSON.parse(localStorage.race_team).secret);
   let lockTested = false, choiceWrongTested = false;
+  const hintsAt = {};   // hints this team opened, by station
   for (let i = 0; i < team.route.length; i++) {
     const s = st[team.route[i]];
     const tag = `${i + 1}-${s.kind}`;
@@ -186,7 +287,26 @@ async function solve(secret, s) {
       await closeModal(p1);
       assert(true, 'tapping the riddle picture opens it large, and the window closes');
     }
+    if (s.id === H.id) {
+      // the riddle's hint asks first; "ביטול" opens nothing
+      await p1.click('#riddleHintBtn');
+      await modalTitle(p1, 'לפתוח את הרמז?');
+      assert((await p1.textContent('#mBody')).includes(`${PEN} שניות`), 'the riddle hint asks first, and says how long the wait will be');
+      await shot(p1, '34-riddle-hint-ask.png');
+      await p1.click('#mCancel');
+      await p1.waitForSelector('.modal', { state: 'detached' });
+      assert((await api('admin_overview', { p_pw: PW })).teams.find((t) => t.id === me0.id).hints === 0, '"ביטול" opens nothing');
+      assert(await openHint('#riddleHintBtn', RH), 'agreeing opens the riddle hint');
+      await shot(p1, '35-riddle-hint.png');
+      await closeModal(p1);
+      hintsAt[s.id] = (hintsAt[s.id] || 0) + 1;
+    }
     if (s.riddle_answers && s.riddle_answers.length) {
+      const hintAfter = s.riddle_hint_after_answer && s.riddle_hint;
+      if (hintAfter) {
+        const early = await api('open_hint', { p_secret: secret1, p_which: 'riddle' });
+        assert(!(await p1.$('#riddleHintBtn')) && early.result === 'stale' && !early.hint, 'a riddle hint marked "only after a right answer" is hidden before the answer (and the server keeps it)');
+      }
       await p1.fill('#riddleAns', 'נחושת'); await p1.click('#riddleSend');
       await modalTitle(p1, 'לא נכון!');
       await shot(p1, '32-riddle-box-wrong.png');
@@ -197,6 +317,13 @@ async function solve(secret, s) {
       await p1.waitForSelector('text=✅ נכון! עכשיו רוצו');
       await shot(p1, '33-riddle-box-right.png');
       assert(true, 'riddle box accepts the right answer and tells the team to run');
+      if (hintAfter) {
+        await p1.waitForSelector('#riddleHintBtn');
+        assert(await openHint('#riddleHintBtn', s.riddle_hint), '...and its hint button appears after the right answer, and opens');
+        await shot(p1, '36-hint-after-answer.png');
+        await closeModal(p1);
+        hintsAt[s.id] = (hintsAt[s.id] || 0) + 1;
+      }
     }
 
     await p1.goto(BASE + '?s=' + s.token);
@@ -264,9 +391,8 @@ async function solve(secret, s) {
       }
       await shot(p1, `50-text-${tag}.png`, true);
       if (s.hint) {
-        await p1.click('#hintBtn');
-        await modalTitle(p1, 'רמז');
-        assert((await p1.textContent('#mBody')).includes(s.hint), 'the hint button opens the hint in a window');
+        assert(await openHint('#hintBtn', s.hint), 'the task hint asks first, then opens in a window');
+        hintsAt[s.id] = (hintsAt[s.id] || 0) + 1;
         await shot(p1, '51-hint.png');
         await p1.keyboard.press('Tab'); // focus stays inside the window
         assert(await p1.evaluate(() => !!document.activeElement.closest('.modal')), 'keyboard focus is kept inside the window');
@@ -306,6 +432,17 @@ async function solve(secret, s) {
       }
     }
     const label = i + 1 < team.route.length ? `החידה שמובילה לתחנה ${i + 2}` : 'סוף המסלול';
+    if (hintsAt[s.id]) {
+      // the wait for the hints: no next riddle, and its QR does not open meanwhile
+      const k = hintsAt[s.id];
+      const nextTok = i + 1 < team.route.length ? st[team.route[i + 1]].token : ov.settings.finish_token;
+      const during = await api('scan', { p_secret: secret1, p_token: nextTok });
+      assert(during.stage === 'hold' && during.scan.status === 'hold' && !during.riddle && during.hold_left <= k * PEN,
+        `${k === 1 ? 'one hint' : k + ' hints'} at this station: ${k * PEN}s of waiting before the next riddle, and the next QR does not open meanwhile`);
+      await p1.waitForSelector('text=זמן ההמתנה של הרמז');
+      assert((await p1.textContent('#mainCard')).includes(k === 1 ? 'רמז אחד' : `${k} רמזים`), 'the phone counts down the wait and says why');
+      await shot(p1, `37-hold-${k}.png`);
+    }
     await p1.waitForSelector(`text=${label}`);
     await noNetErr(p1, `after station ${tag}`);
     if (i === 1) await shot(p1, '06-correct-next.png');
@@ -326,6 +463,8 @@ async function solve(secret, s) {
     }
   }
   assert(true, `phone solved all ${n} stations in its own order`);
+  assert(Object.keys(hintsAt).length === 2 && (await api('admin_overview', { p_pw: PW })).teams.find((t) => t.id === me0.id).hints === 3,
+    'the admin page counts the 3 hints the team opened');
   await shot(p1, '08-final-message.png', true);
 
   // scanning an already solved station
@@ -337,7 +476,7 @@ async function solve(secret, s) {
   assert(early.scan.status === 'finish_early', 'finish QR does not count for a team that has stations left');
 
   // a stale pick: a teammate's phone already moved the series on
-  const series = ov.stations.find((s) => s.kind === 'choice' && s.rounds.length > 1);
+  const series = ov.stations.find((s) => s.active && s.kind === 'choice' && s.rounds.length > 1);
   ov = await api('admin_overview', { p_pw: PW });
   const t5 = series && ov.teams.find((x) => !['סביבונים', 'המכבים המהירים'].includes(x.name) && x.route.indexOf(series.id) >= x.step);
   if (t5) {
@@ -378,10 +517,38 @@ async function solve(secret, s) {
   await admin.waitForTimeout(800);
   await admin.screenshot({ path: SHOTS + '/22-admin-running.png', fullPage: true });
   await admin.click('[data-m=results]');
-  await tv.waitForTimeout(2500);
-  await tv.screenshot({ path: SHOTS + '/14-tv-results.png' });
   const res = await api('board');
   assert(res.teams[0].finished && res.teams[1].finished, 'results list finished teams first');
+  // the TV: one place per click, from the last up; drums, then the winner
+  await tv.waitForSelector('#resIntro', { timeout: 10000 });
+  await tv.waitForTimeout(700);
+  await tv.screenshot({ path: SHOTS + '/14-tv-results-intro.png' });
+  const T2 = res.teams.length;
+  assert(await tv.$$eval('.rrow.in, .rrow.shown', (x) => x.length) === 0, 'the results screen opens with no place shown');
+  await tv.mouse.click(960, 600);
+  await tv.waitForTimeout(300);
+  assert(String(await tv.$$eval('.rrow.in', (x) => x.map((e) => e.dataset.rk))) === String(T2), 'the first click shows the last place');
+  for (let k = 2; k < T2; k++) { await tv.keyboard.press(k % 2 ? 'Space' : 'ArrowLeft'); await tv.waitForTimeout(200); }
+  await tv.waitForTimeout(900);
+  await tv.screenshot({ path: SHOTS + '/15-tv-results-up-to-2nd.png' });
+  assert(await tv.$$eval('.rrow.in', (x) => x.length) === T2 - 1 && !(await tv.isVisible('#who')), `each click (or Space) adds the next place up, and the winner is still hidden (${T2 - 1} shown)`);
+  await tv.mouse.click(960, 600);
+  await tv.waitForSelector('#hero.roll');
+  await tv.waitForTimeout(800);
+  await tv.screenshot({ path: SHOTS + '/16-tv-results-drums.png' });
+  await tv.waitForSelector('#hero.win', { timeout: 8000 });
+  await tv.waitForTimeout(1800);
+  await tv.screenshot({ path: SHOTS + '/17-tv-results-winner.png' });
+  assert((await tv.textContent('#hero .wname')) === res.teams[0].name, 'the last click rolls the drums, then shows the winner with the band and confetti');
+  const snd = await tv.evaluate(() => window.testSounds());
+  const peaks = Object.fromEntries(Object.entries(snd).map(([k, v]) => [k, +v.peak.toFixed(2)]));
+  assert(['boom', 'roll', 'fanfare', 'applause'].every((k) => snd[k].peak > 0.05 && snd[k].peak < 1), `drum hits, drum roll, fanfare and applause all sound, below full scale: ${JSON.stringify(peaks)}`);
+  await tv.reload();
+  await tv.waitForSelector('#hero.win', { timeout: 10000 });
+  assert(await tv.$$eval('.rrow.shown', (x) => x.length) === T2 - 1, 'a reload of the TV page keeps what was already shown');
+  await tv.keyboard.press('Backspace');
+  await tv.waitForTimeout(300);
+  assert(!(await tv.$('#hero.win')) && await tv.$$eval('.rrow.shown', (x) => x.length) === T2 - 1, 'Backspace goes one step back');
 
   // --- stations page
   await admin.click('text=תחנות וחידות');
@@ -390,7 +557,7 @@ async function solve(secret, s) {
   await admin.screenshot({ path: SHOTS + '/23-admin-stations.png', fullPage: true });
   const before = JSON.stringify((await api('admin_overview', { p_pw: PW })).stations);
   // saving every form untouched changes nothing
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < ov.stations.length; k++) {
     const f = (await admin.$$('form.station'))[k];
     await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_overview')),
       admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await f.$('button[type=submit]')).click()]);
@@ -402,8 +569,10 @@ async function solve(secret, s) {
   // edit a question
   let f = (await admin.$$('form.station'))[0];
   await (await f.$('textarea[name=question]')).fill('שאלה חדשה לבדיקה');
-  await (await f.$('button[type=submit]')).click();
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_overview')),
+    admin.waitForResponse((x) => x.url().endsWith('/admin_save_station') && x.ok()), (await f.$('button[type=submit]')).click()]);
   await admin.waitForSelector('text=התחנה נשמרה');
+  await admin.waitForTimeout(250);
   ov = await api('admin_overview', { p_pw: PW });
   assert(ov.stations.some((s) => s.question === 'שאלה חדשה לבדיקה'), 'station text edited from the admin page');
 
@@ -459,7 +628,8 @@ async function solve(secret, s) {
   await admin.click('text=קודי QR להדפסה');
   await admin.waitForSelector('.qrcard svg');
   await admin.screenshot({ path: SHOTS + '/24-admin-qr.png' });
-  assert((await admin.$$('.qrcard')).length === n + 2, `${n} station QRs + finish QR + join QR`);
+  assert((await admin.$$('.qrcard')).length === ov.stations.length + 2, `a QR for each of the ${ov.stations.length} stations (also one that is off) + finish QR + join QR`);
+  if (D) assert(await admin.isVisible('.qrcard >> text=כבויה כרגע'), 'the QR of a station that is off is marked "כבויה כרגע"');
 
   assert(errors.length === 0, 'no JavaScript errors on any page' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await browser.close();

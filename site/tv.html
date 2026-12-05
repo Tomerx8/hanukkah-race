@@ -9,11 +9,12 @@
 <link rel="stylesheet" href="style.css">
 <style>
   body { overflow: hidden; }
+  body.idle { cursor: none; }
   .tv { height: 100vh; display: flex; flex-direction: column; padding: 2.5vh 4vw; gap: 2vh; }
   header { display: flex; align-items: center; justify-content: space-between; }
   header h1 { font-size: 5.2vh; font-weight: 800; color: var(--gold); margin: 0; }
   .clock { font-size: 6vh; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .content { flex: 1; min-height: 0; display: flex; gap: 4vw; }
+  .content { flex: 1; min-height: 0; display: flex; gap: 4vw; position: relative; }
   .rows { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 1.2vh; min-height: 0; }
   .trow { display: grid; grid-template-columns: 26vw 1fr 8vw; align-items: center; gap: 2vw; }
   .trow .n { font-size: clamp(16px, 3.4vh, 44px); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -28,13 +29,60 @@
   .center-stage .emoji { font-size: 18vh; line-height: 1; }
   .center-stage h2 { font-size: 7vh; font-weight: 800; color: var(--gold); }
   .center-stage p { font-size: 3.6vh; color: var(--muted); margin: 0; }
-  .podium { width: min(1100px, 90vw); display: flex; flex-direction: column; gap: .8vh; }
-  .prow { display: grid; grid-template-columns: 9vh 1fr auto; gap: 2vw; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 1.6vh; padding: .6vh 2.5vw; font-size: clamp(14px, 3vh, 40px); font-weight: 700; }
-  .prow.r1 { border-color: var(--gold); background: linear-gradient(90deg, rgba(246,197,68,.25), var(--card)); font-size: clamp(18px, 4vh, 52px); }
-  .prow .t { font-variant-numeric: tabular-nums; color: var(--gold2); }
-  .prow .pen { font-size: .55em; color: var(--muted); font-weight: 400; }
   .count { font-size: 3vh; color: var(--muted); }
   .err { position: fixed; bottom: 10px; left: 10px; font-size: 14px; color: var(--bad); }
+
+  /* ---------- results: one place at a time, from the last to the first ---------- */
+  .res { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; }
+  .res-list { width: min(1500px, 92vw); flex: 1; min-height: 0; display: grid; gap: 1.1vh; align-content: end; }
+  .rrow { display: grid; grid-template-columns: 1.1fr 7fr 3.2fr; align-items: center; gap: 2vw; background: linear-gradient(180deg, var(--card2), var(--card));
+          border: 2px solid var(--line); border-radius: 1.6vh; padding: 0 2.5vw; font-size: var(--fs); font-weight: 700; min-height: 0;
+          opacity: 0; transform: translateY(5vh) scale(.97); }
+  .rrow.in { animation: rise .75s cubic-bezier(.2, .9, .3, 1.25) forwards; }
+  .rrow.shown { opacity: 1; transform: none; }
+  .rrow .place { color: var(--gold2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rrow .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rrow .time { text-align: left; font-variant-numeric: tabular-nums; color: var(--gold2); line-height: 1.15; }
+  .rrow .sub { display: block; font-size: .5em; color: var(--muted); font-weight: 400; }
+  .rrow.m2 { border-color: #d7deea; box-shadow: 0 0 2.5vh rgba(215,222,234,.25); }
+  .rrow.m3 { border-color: #d9935a; box-shadow: 0 0 2.5vh rgba(217,147,90,.25); }
+  .hero { position: relative; display: flex; align-items: center; justify-content: center; gap: 3vw; min-height: 0; border-radius: 2.2vh;
+          border: 3px solid transparent; visibility: hidden; }
+  .hero.roll, .hero.win { visibility: visible; }
+  .hero.roll { border-color: rgba(246,197,68,.5); background: rgba(246,197,68,.06); animation: glow 0.5s ease-in-out infinite alternate; }
+  .hero .drum { font-size: calc(var(--hero-fs) * 1.7); line-height: 1; display: inline-block; }
+  .hero.roll .drum { animation: shake .09s linear infinite; }
+  .hero .soon { font-size: var(--hero-fs); font-weight: 800; color: var(--gold2); }
+  .hero.win { border-color: var(--gold); background: radial-gradient(120% 140% at 50% 0%, rgba(246,197,68,.38), rgba(246,197,68,.08) 60%, transparent), var(--card);
+              box-shadow: 0 0 6vh rgba(246,197,68,.55); animation: winIn 1s cubic-bezier(.2, .9, .3, 1.3) both, glow 1.2s ease-in-out 1s infinite alternate; }
+  .hero .trophy { font-size: calc(var(--hero-fs) * 1.6); line-height: 1; animation: bob 1s ease-in-out infinite alternate; }
+  .hero .who { text-align: center; min-width: 0; }
+  .hero .first { font-size: calc(var(--hero-fs) * .55); color: var(--gold2); font-weight: 700; }
+  .hero .wname { font-size: var(--hero-fs); font-weight: 800; color: var(--gold); line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                 text-shadow: 0 0 2.5vh rgba(246,197,68,.6); padding: 2.5vh 3vh; margin: -2.5vh -3vh; }
+  .hero .wtime { font-size: calc(var(--hero-fs) * .5); font-variant-numeric: tabular-nums; }
+  .hero .band { position: absolute; top: 50%; font-size: calc(var(--hero-fs) * .9); display: flex; gap: 1vw; transform: translateY(-50%); }
+  .hero .band span { display: inline-block; animation: bop .5s ease-in-out infinite alternate; }
+  .hero .band span:nth-child(2) { animation-delay: .25s; }
+  .hero .band.r { right: 1.5vw; } .hero .band.l { left: 1.5vw; }
+  .res-help { font-size: 2vh; color: var(--muted); padding-top: 1vh; height: 3.5vh; }
+  .res-intro { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 2.5vh; }
+  .res-intro .emoji { font-size: 20vh; line-height: 1; animation: bob 1.2s ease-in-out infinite alternate; }
+  .res-intro h2 { font-size: 8vh; font-weight: 800; color: var(--gold); margin: 0; }
+  .res-intro p { font-size: 3.4vh; color: var(--muted); margin: 0; }
+  .res-intro.out { animation: fadeOut .4s forwards; }
+  #confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 30; }
+  #fx { position: fixed; inset: 0; pointer-events: none; z-index: 31; overflow: hidden; }
+  #fx .clap { position: absolute; bottom: -12vh; font-size: 7vh; animation: floatUp var(--dur) ease-out forwards; }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  @keyframes winIn { 0% { transform: scale(.4); opacity: 0; } 70% { transform: scale(1.06); opacity: 1; } 100% { transform: scale(1); } }
+  @keyframes glow { from { box-shadow: 0 0 2vh rgba(246,197,68,.35); } to { box-shadow: 0 0 7vh rgba(246,197,68,.75); } }
+  @keyframes shake { 0% { transform: translate(0, 0) rotate(0); } 25% { transform: translate(-.4vh, .3vh) rotate(-4deg); } 50% { transform: translate(.4vh, -.2vh) rotate(3deg); } 75% { transform: translate(-.2vh, -.3vh) rotate(-2deg); } 100% { transform: translate(0, 0) rotate(0); } }
+  @keyframes bob { from { transform: translateY(0) rotate(-4deg); } to { transform: translateY(-1.2vh) rotate(4deg); } }
+  @keyframes bop { from { transform: translateY(0) rotate(-10deg) scale(1); } to { transform: translateY(-1.5vh) rotate(10deg) scale(1.12); } }
+  @keyframes fadeOut { to { opacity: 0; visibility: hidden; } }
+  @keyframes floatUp { 0% { transform: translate(0, 0) scale(.7); opacity: 0; } 12% { opacity: 1; }
+                       100% { transform: translate(var(--sway), -118vh) scale(1.15); opacity: 0; } }
 </style>
 </head>
 <body>
@@ -42,6 +90,8 @@
   <header><h1>🕎 מרוץ חנוכה</h1><div class="clock" id="clock"></div></header>
   <div class="content" id="content"></div>
 </div>
+<canvas id="confetti"></canvas>
+<div id="fx"></div>
 <div class="err" id="err"></div>
 <script src="config.js"></script>
 <script src="common.js"></script>
@@ -78,14 +128,387 @@ function render() {
   } else if (d.mode === 'blackout') {
     c.innerHTML = `<div class="center-stage"><div class="emoji">🤫</div>
       <h2>הלוח כבוי!</h2><p>הצוותים בדרך חזרה… מי יגיע ראשון לחדר הישיבות?</p></div>`;
-  } else if (d.mode === 'results') {
-    const medal = ['🥇', '🥈', '🥉'];
-    c.innerHTML = `<div class="center-stage" style="justify-content:flex-start"><div class="podium">${d.teams.map((t, i) => `
-      <div class="prow r${i + 1}"><div>${(t.finished && medal[i]) || (i + 1)}</div><div>${esc(t.name)}</div>
-        <div class="t">${t.finished ? fmtDuration(t.total_sec) : 'בדרך…'}
-          ${t.penalty_sec ? `<span class="pen">(כולל ${Math.round(t.penalty_sec / 60 * 10) / 10} דק׳ עונשין)</span>` : ''}</div></div>`).join('')}</div></div>`;
   }
 }
+
+// =====================================================================
+// Sounds, made in the browser (nothing to download): a drum roll, a short
+// brass fanfare (an original tune) and applause. make(ctx) works on a live
+// AudioContext and on an OfflineAudioContext (used by the test).
+// =====================================================================
+function makeSfx(ctx) {
+  const out = ctx.createGain();
+  out.gain.value = 0.75;   // headroom: the fanfare and the applause together stay under full scale
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -12; comp.knee.value = 8; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.2;
+  const trim = ctx.createGain();   // the compressor adds its own make-up gain: keep the peaks under full scale
+  trim.gain.value = 0.8;
+  out.connect(comp).connect(trim).connect(ctx.destination);
+  const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+  const nd = noise.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+
+  const env = (g, t, peak, attack, decay) => {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+  };
+  function hiss(t, { type = 'highpass', freq = 1000, q = 0.7, peak = 0.5, attack = 0.001, decay = 0.1 }) {
+    const src = ctx.createBufferSource(); src.buffer = noise; src.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = ctx.createGain(); env(g, t, peak, attack, decay);
+    src.connect(f).connect(g).connect(out);
+    src.start(t, Math.random() * 1.5); src.stop(t + attack + decay + 0.05);
+  }
+  function tone(t, { type = 'sine', freq, to = 0, glide = 0.1, peak = 0.5, attack = 0.002, decay = 0.2 }) {
+    const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + glide);
+    const g = ctx.createGain(); env(g, t, peak, attack, decay);
+    o.connect(g).connect(out); o.start(t); o.stop(t + attack + decay + 0.05);
+  }
+  const snare = (t, v) => {
+    hiss(t, { type: 'highpass', freq: 1700, peak: 0.5 * v, decay: 0.12 });
+    hiss(t, { type: 'bandpass', freq: 3800, q: 0.9, peak: 0.22 * v, decay: 0.06 });
+    tone(t, { type: 'triangle', freq: 215, to: 175, glide: 0.05, peak: 0.28 * v, decay: 0.07 });
+  };
+  const kick = (t, v) => {
+    tone(t, { freq: 150, to: 42, glide: 0.18, peak: 0.9 * v, decay: 0.5 });
+    hiss(t, { type: 'lowpass', freq: 900, peak: 0.22 * v, decay: 0.03 });
+  };
+  const crash = (t, v) => {
+    hiss(t, { type: 'highpass', freq: 4500, peak: 0.4 * v, attack: 0.002, decay: 2.8 });
+    hiss(t, { type: 'bandpass', freq: 6500, q: 0.6, peak: 0.28 * v, decay: 1.5 });
+    hiss(t, { type: 'bandpass', freq: 2300, q: 1.2, peak: 0.12 * v, decay: 0.5 });
+  };
+  const timp = (t, f, v, len = 1.3) => {
+    tone(t, { freq: f * 1.04, to: f, glide: 0.08, peak: 0.55 * v, attack: 0.004, decay: len });
+    tone(t, { freq: f * 1.5, peak: 0.14 * v, attack: 0.004, decay: len * 0.5 });
+    hiss(t, { type: 'lowpass', freq: 500, peak: 0.22 * v, decay: 0.05 });
+  };
+  function brass(t, f, len, v = 1) {
+    const lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    lp.type = 'lowpass'; lp.Q.value = 1.1;
+    lp.frequency.setValueAtTime(f * 1.3, t);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(9000, f * 7), t + 0.06);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(7000, f * 4), t + 0.3);
+    const peak = 0.075 * v;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.035);
+    g.gain.setValueAtTime(peak, t + Math.max(0.05, len - 0.06));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len + 0.2);
+    lp.connect(g).connect(out);
+    [-7, 0, 6].forEach((cents) => {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = cents + (Math.random() - 0.5) * 4;
+      o.connect(lp); o.start(t); o.stop(t + len + 0.25);
+    });
+  }
+  function pad(t, f, len) {
+    const lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    lp.type = 'lowpass'; lp.frequency.value = 1500;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.045, t + 0.35);
+    g.gain.setValueAtTime(0.045, t + len - 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    lp.connect(g).connect(out);
+    [-9, 9].forEach((c) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = c; o.connect(lp); o.start(t); o.stop(t + len + 0.05); });
+  }
+  const NOTE = { C: -9, D: -7, E: -5, F: -4, G: -2, A: 0, B: 2 };
+  const hz = (n) => 440 * 2 ** ((NOTE[n[0]] + 12 * (+n[n.length - 1] - 4)) / 12);
+
+  // A snare roll that grows louder, with timpani underneath; ends on a crash. Returns its length.
+  function roll(t0, dur = 3.2) {
+    for (let i = 0, t = t0; t < t0 + dur; i++, t = t0 + i / 26 + (Math.random() - 0.5) * 0.006) {
+      const p = (t - t0) / dur;
+      snare(t, (0.2 + 0.72 * p * p) * (i % 2 ? 0.86 : 1) * (0.9 + Math.random() * 0.2));
+    }
+    for (let i = 0, t = t0; t < t0 + dur; i++, t = t0 + i / 13) timp(t, 98, 0.12 + 0.4 * (t - t0) / dur, 0.25);
+    const end = t0 + dur;
+    crash(end, 1); kick(end, 1); timp(end, 98, 1, 1.6); snare(end, 1.1);
+    return dur;
+  }
+  // The fanfare: trumpets on the tune, horns an octave lower, chords and timpani under it.
+  function fanfare(t0) {
+    const mel = [[0, 'G4', 0.13], [0.167, 'G4', 0.13], [0.333, 'G4', 0.13], [0.5, 'C5', 0.9],
+      [1.5, 'E5', 0.42], [2, 'D5', 0.2], [2.25, 'C5', 0.2], [2.5, 'G5', 0.9], [3.5, 'F5', 0.2], [3.75, 'G5', 0.2], [4, 'C6', 1.9]];
+    mel.forEach(([t, n, len]) => { brass(t0 + t, hz(n), len, 1.15); brass(t0 + t, hz(n) / 2, len, 0.7); });
+    const chords = [[0.5, ['C4', 'E4', 'G4'], 0.9], [1.5, ['C4', 'E4', 'G4'], 0.42], [2, ['G3', 'B3', 'D4'], 0.2], [2.25, ['A3', 'C4', 'E4'], 0.2],
+      [2.5, ['G3', 'B3', 'D4'], 0.9], [3.5, ['F3', 'A3', 'C4'], 0.2], [3.75, ['G3', 'B3', 'D4'], 0.2], [4, ['C4', 'E4', 'G4', 'C5', 'E5'], 1.9]];
+    chords.forEach(([t, ns, len]) => ns.forEach((n) => brass(t0 + t, hz(n), len, 0.6)));
+    [['C3', 0.5], ['G2', 2.5], ['G2', 3.75]].forEach(([n, t]) => timp(t0 + t, hz(n), 0.9));
+    for (let i = 0; i < 12; i++) timp(t0 + 4 + i / 14, hz('C3'), 0.25 + i * 0.04, 0.2);
+    timp(t0 + 4.9, hz('C3'), 1, 1.4); kick(t0 + 4.9, 0.8);
+    crash(t0 + 0.5, 0.5); crash(t0 + 4, 0.9); kick(t0 + 4, 0.9);
+    ['C3', 'G3', 'C4', 'E4'].forEach((n) => pad(t0 + 3.9, hz(n), 2.4));
+    return 6.3;
+  }
+  // Applause: three dozen people clapping, each with their own pace and sound.
+  function applauseBuffer(sec) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * sec);
+    const buf = ctx.createBuffer(2, len, sr), L = buf.getChannelData(0), R = buf.getChannelData(1);
+    for (let p = 0; p < 36; p++) {
+      const f0 = 700 + Math.random() * 1800, Q = 1 + Math.random() * 2.5;
+      const w = 2 * Math.PI * f0 / sr, al = Math.sin(w) / (2 * Q), a0 = 1 + al;
+      const b0 = al / a0, b2 = -al / a0, a1 = -2 * Math.cos(w) / a0, a2 = (1 - al) / a0;
+      const pan = Math.random(), gl = Math.cos(pan * Math.PI / 2), gr = Math.sin(pan * Math.PI / 2);
+      const rate = 3.2 + Math.random() * 2.6, tau = 0.004 + Math.random() * 0.006, fall = Math.exp(-1 / (tau * sr));
+      for (let t = Math.random() * 0.5; t < sec - 0.05; t += (0.85 + Math.random() * 0.3) / rate) {
+        const start = Math.floor(t * sr), n = Math.min(Math.floor(tau * 7 * sr), len - start);
+        let e = 0.5 + Math.random() * 0.5, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (let i = 0; i < n; i++) {
+          const x = (Math.random() * 2 - 1) * e; e *= fall;
+          const y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+          x2 = x1; x1 = x; y2 = y1; y1 = y;
+          L[start + i] += y * gl; R[start + i] += y * gr;
+        }
+      }
+    }
+    let peak = 0;
+    for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
+    for (let i = 0; i < len; i++) { L[i] *= 0.9 / (peak || 1); R[i] *= 0.9 / (peak || 1); }
+    return buf;
+  }
+  let clapBuf = null;
+  function applause(t, sec = 7.5) {
+    clapBuf = clapBuf || applauseBuffer(8);
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = clapBuf;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.6, t + 0.6);
+    g.gain.setValueAtTime(0.6, t + sec - 2.5); g.gain.exponentialRampToValueAtTime(0.0001, t + sec);
+    src.connect(g).connect(out); src.start(t); src.stop(t + sec + 0.05);
+  }
+  // A reveal of any place but the first: one drum hit (a bigger one for the medals).
+  function boom(t, big) {
+    kick(t, big ? 1 : 0.75);
+    if (big) crash(t, 0.4); else hiss(t, { type: 'highpass', freq: 6000, peak: 0.08, decay: 0.3 });
+  }
+  return { roll, fanfare, applause, boom, prepare: () => { clapBuf = clapBuf || applauseBuffer(8); } };
+}
+
+let actx = null, sfx = null;
+function sound() {   // the browser lets a page play sound only after a click on it
+  try {
+    if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); sfx = makeSfx(actx); }
+    if (actx.state === 'suspended') actx.resume();
+  } catch (e) { sfx = null; }
+  return sfx ? { s: sfx, now: actx.currentTime + 0.03 } : null;
+}
+
+// ---------- confetti ----------
+const Confetti = (() => {
+  const cv = document.getElementById('confetti'), cx = cv.getContext('2d');
+  const colors = ['#f6c544', '#ffdf7e', '#5aa6ff', '#ffffff', '#3ccf8e', '#ff6b6b', '#c49bff', '#ff9f43'];
+  let parts = [], raf = 0;
+  function size() { const r = devicePixelRatio || 1; cv.width = innerWidth * r; cv.height = innerHeight * r; cx.setTransform(r, 0, 0, r, 0, 0); }
+  function add(x, y, angle, spread, power, count) {
+    for (let i = 0; i < count; i++) {
+      const a = angle + (Math.random() - 0.5) * spread, v = power * (0.5 + Math.random() * 0.7);
+      parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, w: 9 + Math.random() * 9, h: 5 + Math.random() * 7,
+        r: Math.random() * 6.3, vr: (Math.random() - 0.5) * 0.3, t: Math.random() * 6.3, vt: 0.05 + Math.random() * 0.12,
+        c: colors[Math.floor(Math.random() * colors.length)], round: Math.random() < 0.25 });
+    }
+    if (!raf) raf = requestAnimationFrame(step);
+  }
+  function step() {
+    cx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of parts) {
+      p.vy += 0.16; p.vx *= 0.99; p.vy *= 0.99; p.vx += Math.sin(p.t) * 0.04;
+      p.x += p.vx; p.y += p.vy; p.r += p.vr; p.t += p.vt;
+      cx.save(); cx.translate(p.x, p.y); cx.rotate(p.r); cx.scale(1, Math.cos(p.t)); cx.fillStyle = p.c;
+      if (p.round) { cx.beginPath(); cx.arc(0, 0, p.h * 0.6, 0, 6.3); cx.fill(); } else cx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      cx.restore();
+    }
+    parts = parts.filter((p) => p.y < innerHeight + 40 && p.x > -60 && p.x < innerWidth + 60);
+    raf = parts.length ? requestAnimationFrame(step) : 0;
+    if (!raf) cx.clearRect(0, 0, innerWidth, innerHeight);
+  }
+  function cannons() {   // from both bottom corners, up toward the middle
+    add(0, innerHeight, -Math.PI / 3, 0.7, 24, 160);
+    add(innerWidth, innerHeight, -Math.PI * 2 / 3, 0.7, 24, 160);
+  }
+  function rain(count) { for (let i = 0; i < count; i++) add(Math.random() * innerWidth, -20 - Math.random() * 200, Math.PI / 2, 0.6, 3, 1); }
+  function clear() { parts = []; }
+  addEventListener('resize', size); size();
+  return { cannons, rain, clear, count: () => parts.length };
+})();
+
+function claps(n, over) {   // hands floating up from the bottom of the screen
+  const fx = document.getElementById('fx');
+  for (let i = 0; i < n; i++) {
+    R.timers.push(setTimeout(() => {
+      const el = document.createElement('span');
+      el.className = 'clap';
+      el.textContent = ['👏', '👏', '👏', '🎉', '🙌'][Math.floor(Math.random() * 5)];
+      el.style.left = (4 + Math.random() * 88) + 'vw';
+      el.style.setProperty('--dur', (3.2 + Math.random() * 2) + 's');
+      el.style.setProperty('--sway', ((Math.random() - 0.5) * 16) + 'vw');
+      el.onanimationend = () => el.remove();
+      fx.appendChild(el);
+    }, Math.random() * over));
+  }
+}
+
+// =====================================================================
+// Results: each click shows the next place, from the last one up. The first
+// place comes with a drum roll, a fanfare, applause and confetti.
+// =====================================================================
+const R = { teams: [], shown: 0, phase: 'idle', key: '', timers: [] };
+const ROLL_SEC = 3.2;
+const placeText = (t) => `מקום ${t.rk}`;
+const medal = (t) => (t.finished ? { 1: '🥇', 2: '🥈', 3: '🥉' }[t.rk] || '' : '');
+const timeHtml = (t) => (t.finished
+  ? `${fmtDuration(t.total_sec)}${t.penalty_sec ? `<span class="sub">כולל ${fmtDuration(t.penalty_sec)} עונש</span>` : ''}`
+  : `לא סיימו<span class="sub">${t.done} מתוך ${t.total} תחנות</span>`);
+const saveKey = () => `race_reveal:${data && data.started_at}`;
+function saveReveal() { try { sessionStorage.setItem(saveKey(), JSON.stringify({ key: R.key, shown: R.shown })); } catch (e) { /* ignore */ } }
+
+function resultsBuild(fresh) {
+  const c = document.getElementById('content');
+  const teams = R.teams, n = teams.length;
+  if (!n) { c.innerHTML = '<div class="center-stage"><div class="emoji">🏆</div><h2>אין עדיין תוצאות</h2></div>'; return; }
+  const rowVh = Math.min(11, (77 - (n - 1) * 1.1) / (n - 1 + 2.6)), heroVh = Math.min(30, rowVh * 2.6);
+  const winner = teams[0];
+  c.innerHTML = `<div class="res">
+      <div class="res-list" id="resList" style="grid-template-rows:${[heroVh, ...Array(n - 1).fill(rowVh)].map((x) => x.toFixed(2) + 'vh').join(' ')};--fs:${Math.min(4.6, rowVh * 0.42).toFixed(2)}vh;--hero-fs:${Math.min(7.5, heroVh * 0.3).toFixed(2)}vh">
+        <div class="hero" id="hero">
+          <div class="band r" aria-hidden="true"><span>🎺</span><span>🥁</span></div>
+          <span class="drum" id="drum">🥁</span>
+          <div class="soon" id="soon">ובמקום הראשון…</div>
+          <span class="trophy hidden" id="trophy">🏆</span>
+          <div class="who hidden" id="who"><div class="first">${medal(winner) || '🏆'} המקום הראשון</div>
+            <div class="wname">${esc(winner.name)}</div><div class="wtime">${winner.finished ? fmtDuration(winner.total_sec) : `${winner.done} מתוך ${winner.total} תחנות`}</div></div>
+          <div class="band l" aria-hidden="true"><span>🎷</span><span>🎻</span></div>
+        </div>
+        ${teams.slice(1).map((t) => `<div class="rrow ${t.finished && t.rk <= 3 ? 'm' + t.rk : ''}" data-rk="${t.rk}">
+          <div class="place">${medal(t)} ${placeText(t)}</div><div class="name">${esc(t.name)}</div><div class="time">${timeHtml(t)}</div></div>`).join('')}
+      </div>
+      <div class="res-help" id="resHelp">לחיצה בעכבר חושפת את המקום הבא</div>
+    </div>
+    <div class="res-intro ${R.shown ? 'hidden' : ''}" id="resIntro"><div class="emoji">🏆</div><h2>הגיע הזמן לתוצאות!</h2>
+      <p>מי ניצח במרוץ חנוכה? לחצו כדי לגלות, מהמקום האחרון ועד הראשון.</p></div>`;
+  document.querySelectorAll('.hero .band').forEach((b) => b.classList.add('hidden'));
+  // Bring back what was already shown (after a reload of the page, without the show).
+  for (let k = 1; k <= Math.min(R.shown, n - 1); k++) document.querySelector(`.rrow[data-rk="${teams[n - k].rk}"]`).classList.add('shown');
+  if (R.shown >= n) showWinner(false);
+  updateHelp();
+}
+
+function updateHelp() {
+  const h = document.getElementById('resHelp');
+  if (!h) return;
+  const n = R.teams.length;
+  h.textContent = R.shown >= n ? '' : R.shown === n - 1 ? 'לחיצה בעכבר חושפת את המקום הראשון 🥁' : 'לחיצה בעכבר חושפת את המקום הבא';
+}
+
+function showWinner(withShow) {
+  const hero = document.getElementById('hero');
+  if (!hero) return;
+  hero.classList.remove('roll'); hero.classList.add('win');
+  ['drum', 'soon'].forEach((id) => document.getElementById(id).classList.add('hidden'));
+  ['trophy', 'who'].forEach((id) => document.getElementById(id).classList.remove('hidden'));
+  hero.querySelectorAll('.band').forEach((b) => b.classList.remove('hidden'));
+  R.phase = 'won';
+  updateHelp();
+  if (!withShow) return;
+  const a = sound();
+  if (a) { a.s.fanfare(a.now); a.s.applause(a.now + 0.4); }
+  Confetti.cannons();
+  R.timers.push(setTimeout(() => Confetti.rain(220), 700), setTimeout(() => Confetti.cannons(), 2600), setTimeout(() => Confetti.rain(160), 4200));
+  claps(34, 5000);
+}
+
+function revealNext() {
+  const n = R.teams.length;
+  if (!n || R.phase === 'roll') return;
+  const intro = document.getElementById('resIntro');
+  if (intro && !intro.classList.contains('hidden')) { intro.classList.add('out'); setTimeout(() => intro.classList.add('hidden'), 400); }
+  if (R.shown < n - 1) {
+    R.shown++;
+    const t = R.teams[n - R.shown];
+    document.querySelector(`.rrow[data-rk="${t.rk}"]`).classList.add('in');
+    const a = sound();
+    if (a) a.s.boom(a.now, t.finished && t.rk <= 3);
+    if (a && R.shown === n - 1) setTimeout(() => sfx && sfx.prepare(), 900);   // get the applause ready
+  } else if (R.shown === n - 1) {
+    R.shown = n; R.phase = 'roll';
+    const hero = document.getElementById('hero');
+    hero.classList.add('roll');
+    const a = sound();
+    if (a) { a.s.prepare(); a.s.roll(actx.currentTime + 0.05, ROLL_SEC); }   // the applause is made first, then the roll starts
+    R.timers.push(setTimeout(() => showWinner(true), (ROLL_SEC + 0.05) * 1000));
+  } else {
+    Confetti.cannons(); claps(12, 1500);   // the winner is on screen: more confetti for every click
+  }
+  saveReveal();
+  updateHelp();
+}
+
+function revealBack() {
+  const n = R.teams.length;
+  if (!n || R.phase === 'roll' || R.shown === 0) return;
+  if (R.shown === n) {
+    const hero = document.getElementById('hero');
+    hero.classList.remove('win');
+    ['drum', 'soon'].forEach((id) => document.getElementById(id).classList.remove('hidden'));
+    ['trophy', 'who'].forEach((id) => document.getElementById(id).classList.add('hidden'));
+    hero.querySelectorAll('.band').forEach((b) => b.classList.add('hidden'));
+    Confetti.clear(); document.getElementById('fx').innerHTML = '';
+    R.phase = 'idle';
+  } else {
+    const el = document.querySelector(`.rrow[data-rk="${R.teams[n - R.shown].rk}"]`);
+    el.classList.remove('in', 'shown');
+  }
+  R.shown--;
+  if (!R.shown) document.getElementById('resIntro').classList.remove('hidden', 'out');
+  saveReveal();
+  updateHelp();
+}
+
+function resultsUpdate(d, enteredNow) {
+  const key = JSON.stringify(d.teams.map((t) => [t.rk, t.name, t.total_sec, t.done]));
+  if (enteredNow) {
+    R.timers.forEach(clearTimeout); R.timers = [];
+    Confetti.clear(); document.getElementById('fx').innerHTML = '';
+    R.shown = 0; R.phase = 'idle';
+    // A reload of this page in the middle of the show picks up where it was.
+    if (lastMode === '') {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(saveKey()) || 'null');
+        if (saved && saved.key === key) R.shown = Math.min(saved.shown, d.teams.length);
+      } catch (e) { /* ignore */ }
+    }
+    R.teams = d.teams; R.key = key;
+    if (R.shown >= d.teams.length && d.teams.length) R.phase = 'won';
+    resultsBuild();
+    return;
+  }
+  // Before the first click, late changes (a penalty, a team that just finished) still count.
+  if (R.shown === 0 && key !== R.key) { R.teams = d.teams; R.key = key; resultsBuild(); }
+}
+
+const NEXT_KEYS = [' ', 'Enter', 'PageDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+const BACK_KEYS = ['PageUp', 'ArrowUp', 'Backspace'];
+document.addEventListener('click', () => { if (data && data.mode === 'results') revealNext(); });
+document.addEventListener('keydown', (e) => {
+  if (!data || data.mode !== 'results') return;
+  if (NEXT_KEYS.includes(e.key)) { e.preventDefault(); revealNext(); }
+  else if (BACK_KEYS.includes(e.key)) { e.preventDefault(); revealBack(); }
+});
+// Hide the mouse pointer when it rests on the TV.
+let idleTimer = 0;
+document.addEventListener('mousemove', () => { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); });
+
+// For the end-to-end test: render every sound offline and report how loud it is.
+window.testSounds = async () => {
+  const sr = 22050;
+  const render = async (len, play) => {
+    const oc = new OfflineAudioContext(2, sr * len, sr);
+    play(makeSfx(oc));
+    const d = (await oc.startRendering()).getChannelData(0);
+    return (a, b) => { let p = 0, q = 0; for (let i = Math.floor(a * sr); i < b * sr; i++) { p = Math.max(p, Math.abs(d[i])); q += d[i] * d[i]; } return { peak: p, rms: Math.sqrt(q / ((b - a) * sr)) }; };
+  };
+  // the whole first-place show as it plays, and the applause on its own
+  const show = await render(12, (s) => { s.boom(0.05, true); s.roll(0.6, ROLL_SEC); s.fanfare(0.6 + ROLL_SEC); s.applause(1 + ROLL_SEC); });
+  const clap = await render(8, (s) => s.applause(0));
+  return { boom: show(0, 0.5), roll: show(0.7, 0.6 + ROLL_SEC), fanfare: show(0.6 + ROLL_SEC, 6 + ROLL_SEC), applause: clap(1, 5), all: show(0, 12) };
+};
 
 function tickClock() {
   const el = document.getElementById('clock');
@@ -100,7 +523,12 @@ async function poll() {
     offset = new Date(d.now).getTime() - Date.now();
     const changed = JSON.stringify(d.teams) + d.mode + d.team_count !== (data ? JSON.stringify(data.teams) + data.mode + data.team_count : '');
     data = d;
-    if (changed) render();
+    if (d.mode === 'results') resultsUpdate(d, lastMode !== 'results');
+    else {
+      if (lastMode === 'results') { R.timers.forEach(clearTimeout); Confetti.clear(); document.getElementById('fx').innerHTML = ''; }
+      if (changed || lastMode !== d.mode) render();
+    }
+    lastMode = d.mode;
     document.getElementById('err').textContent = '';
   } catch (e) { document.getElementById('err').textContent = e.message; }
   setTimeout(poll, 2000);

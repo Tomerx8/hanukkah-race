@@ -82,6 +82,7 @@ let auth = store.get('race_team');
 let state = null;          // last server response
 let clockOffset = 0;       // server time - local time (ms)
 let lockUntil = 0;         // local ms timestamp when the answer lock ends
+let holdUntil = 0;         // local ms timestamp when the hint wait ends
 let flash = null;          // one-off banner {kind, text}
 let lastKey = '';
 let busy = false;
@@ -158,7 +159,9 @@ async function refresh(force) {
 function schedule() {
   clearTimeout(pollTimer);
   const waiting = state && (state.stage === 'waiting' || photoWaiting(state));
-  pollTimer = setTimeout(refresh, waiting ? 3000 : 8000);
+  // During a hint wait, ask again right when it ends: the server sends the next riddle only then.
+  const hold = state && state.stage === 'hold' ? Math.max(400, holdUntil - Date.now() + 250) : 0;
+  pollTimer = setTimeout(refresh, hold || (waiting ? 3000 : 8000));
 }
 
 function photoWaiting(r) {
@@ -169,7 +172,7 @@ function apply(r, force) {
   const prev = state;
   // The judge approved our photo: move on to the next riddle.
   if (prev && photoWaiting(prev) && r.done > prev.done) {
-    flash = { kind: 'good', text: '✅ השופט אישר את התמונה! הנה החידה הבאה:' };
+    flash = { kind: 'good', text: r.stage === 'hold' ? '✅ השופט אישר את התמונה! החידה הבאה תופיע אחרי זמן ההמתנה של הרמז.' : '✅ השופט אישר את התמונה! הנה החידה הבאה:' };
     if (navigator.vibrate) navigator.vibrate(200);
   }
   if (token && token === store.get('race_photo_token') && r.scan &&
@@ -180,12 +183,14 @@ function apply(r, force) {
   }
   state = r;
   clockOffset = new Date(r.now).getTime() - Date.now();
+  holdUntil = r.stage === 'hold' ? Date.now() + (r.hold_left || 0) * 1000 : 0;
   const sc = r.scan;
   if (sc && sc.status === 'question') {
     lockUntil = Date.now() + (sc.lock_left || 0) * 1000;
   }
   const key = JSON.stringify([r.stage, r.done, r.total, r.riddle, r.riddle_image, r.riddle_input, r.riddle_solved, r.photo_state,
-    sc && sc.status, sc && sc.question, sc && sc.image, sc && sc.hint, sc && sc.choice,
+    r.riddle_has_hint, r.riddle_hint, r.hold_hints,
+    sc && sc.status, sc && sc.question, sc && sc.image, sc && sc.has_hint, sc && sc.hint, sc && sc.choice,
     sc && sc.wrong_count, sc && sc.lock_left > 0, sc && sc.photo_state]);
   if (key !== lastKey || force) { lastKey = key; render(); }
 }
@@ -221,7 +226,7 @@ function render() {
       <div class="center">${s.started_at ? `<div class="big timer" id="timer">${fmtDuration(elapsedSec())}</div>` : ''}</div>
     </div>
     ${s.total ? `<div class="card" style="padding:12px 14px 10px">${candles(s.done, s.total)}
-      <div class="stat">${s.stage === 'final' || s.stage === 'finished' ? 'כל התחנות הושלמו' : `תחנות שהושלמו: ${s.done} מתוך ${s.total}`}</div></div>` : ''}`;
+      <div class="stat">${s.stage === 'final' || s.stage === 'finished' || (s.stage === 'hold' && s.done >= s.total) ? 'כל התחנות הושלמו' : `תחנות שהושלמו: ${s.done} מתוך ${s.total}`}</div></div>` : ''}`;
 
   if (flash) { h += `<div class="msg ${flash.kind} pop" role="status">${flash.text}</div>`; flash = null; }
 
@@ -234,6 +239,7 @@ function render() {
     else if (st === 'not_yours') h += `<div class="msg bad">זה לא הקוד שאתם מחפשים עכשיו. לכל צוות יש מסלול משלו. חזרו לחידה שלכם 👇</div>`;
     else if (st === 'unknown') h += `<div class="msg bad">הקוד הזה לא מוכר.</div>`;
     else if (st === 'finish_early') h += `<div class="msg bad">זה קוד הסיום, אבל עוד לא סיימתם את כל התחנות.</div>`;
+    else if (st === 'hold') h += `<div class="msg info">קודם מחכים שזמן ההמתנה של הרמז ייגמר. ההמשך יופיע כאן לבד.</div>`;
     else if (st === 'not_started' && s.stage === 'waiting') h += `<div class="msg info">עוד רגע מתחילים. חכו לזינוק!</div>`;
   }
 
@@ -251,7 +257,9 @@ function render() {
     html: `<img class="m-img" src="${esc(b.querySelector('img').src)}" alt="${esc(b.dataset.title)}">`
   }));
   const hb = document.getElementById('hintBtn');
-  if (hb) hb.onclick = () => openModal({ icon: '💡', title: 'רמז', body: sc.hint, button: 'סגירה' });
+  if (hb) hb.onclick = () => showHint('task', sc);
+  const rhb = document.getElementById('riddleHintBtn');
+  if (rhb) rhb.onclick = () => showHint('riddle', s);
   if (sc && sc.status === 'question') wireQuestion(sc);
   wireRiddleBox();
 }
@@ -279,7 +287,14 @@ function stageCard(s) {
         ${s.riddle ? `<div class="riddle">${textHtml(s.riddle)}</div>` : ''}
         ${picture(s.riddle_image, 'איור החידה')}
         ${s.riddle_input ? riddleBox(s) : ''}
+        ${s.riddle_has_hint || s.riddle_hint ? hintBlock('riddleHintBtn', !!s.riddle_hint, s.hint_penalty) : ''}
         <div class="scanhint">📷 <span>מצאתם את הקוד? סרקו אותו עם המצלמה של הטלפון.</span></div></div>`;
+    case 'hold': {
+      const n = s.hold_hints || 1, wait = n * (s.hint_penalty || 0);
+      return `<div class="card gold center pop" id="mainCard" tabindex="-1"><div class="done-big">⏳</div><h2>זמן ההמתנה של הרמז</h2>
+        <p class="big">${s.done >= s.total ? 'הודעת הסיום' : 'החידה הבאה'} תופיע כאן בעוד <span class="timer" id="holdLeft">${fmtDuration(s.hold_left || 0)}</span></p>
+        <p class="muted">פתחתם ${n === 1 ? 'רמז אחד' : `${n} רמזים`} בתחנה הזאת${wait ? `, ולכן ממתינים ${secText(wait)}` : ''}. הישארו בדף.</p></div>`;
+    }
     case 'final':
       return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">🏁 סוף המסלול</div>
         <div class="riddle">${textHtml(s.riddle)}</div>
@@ -347,7 +362,34 @@ function penaltyNote(sc) {
 
 const lockBox = (locked) => `<div id="lockBox" class="${locked ? '' : 'hidden'}" style="margin-top:12px">
   <div class="muted center small">טעות. אפשר לנסות שוב בעוד</div><div class="lock" id="lockLeft" aria-hidden="true"></div></div>`;
-const hintButton = (sc) => (sc.hint ? `<button type="button" class="ghost hintbtn" id="hintBtn" aria-haspopup="dialog">💡 רמז</button>` : '');
+// A hint costs time: the team confirms before it opens, and waits at the end of the station.
+function hintBlock(id, opened, penalty) {
+  return `<button type="button" class="ghost hintbtn" id="${id}" aria-haspopup="dialog">💡 ${opened ? 'הרמז שפתחתם' : 'רמז'}</button>
+    ${!opened && penalty ? `<p class="muted small center" style="margin:6px 0 0">פתיחת הרמז מוסיפה ${secText(penalty)} המתנה בסוף התחנה.</p>` : ''}`;
+}
+const hintButton = (sc) => (sc.has_hint || sc.hint ? hintBlock('hintBtn', !!sc.hint, sc.hint_penalty) : '');
+
+async function showHint(which, src) {
+  const btnId = which === 'riddle' ? 'riddleHintBtn' : 'hintBtn';
+  const show = (text) => openModal({ icon: '💡', title: 'רמז', body: text, button: 'סגירה', focusAfter: btnId });
+  const opened = which === 'riddle' ? src.riddle_hint : src.hint;
+  if (opened) { show(opened); return; }
+  const open = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await rpc('open_hint', { p_secret: auth.secret, p_which: which, p_token: which === 'task' ? token : null });
+      if (which === 'riddle') r.scan = state && state.scan;
+      apply(r, true);
+      if (r.result === 'ok') show(r.hint);
+    } catch (e) { showNetErr(e.message); }
+    busy = false;
+  };
+  const pen = src.hint_penalty || 0;
+  if (!pen) { open(); return; }
+  openModal({ icon: '💡', title: 'לפתוח את הרמז?', button: 'פתיחת הרמז', cancel: 'ביטול', onOk: open, focusAfter: btnId,
+    body: `פתיחת הרמז תוסיף לכם ${secText(pen)} המתנה בסוף התחנה, לפני שתופיע החידה הבאה.` });
+}
 
 function questionCard(sc) {
   const locked = lockUntil > Date.now();
@@ -452,13 +494,14 @@ function handleResult(r) {
   if (r.result === 'correct') {
     dropToken();
     r.scan = null;
-    flash = { kind: 'good', text: r.stage === 'final' ? '✅ נכון! סיימתם את כל התחנות 🎉' : '✅ נכון! כל הכבוד. הנה החידה הבאה:' };
+    flash = { kind: 'good', text: r.stage === 'hold' ? '✅ נכון! כל הכבוד. בגלל הרמז, ההמשך יופיע אחרי זמן ההמתנה:'
+      : r.stage === 'final' ? '✅ נכון! סיימתם את כל התחנות 🎉' : '✅ נכון! כל הכבוד. הנה החידה הבאה:' };
     apply(r, true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     // The station may also have a picture for this window (the text below it says what it shows).
     const img = r.explain_image ? `<img class="m-img explain" src="${esc(mediaUrl(r.explain_image))}" alt="">` : '';
     if (expl || img) openModal({ icon: '✅', kind: 'good', title: 'נכון!', html: img + (expl ? textHtml(expl) : ''),
-      button: r.stage === 'final' ? 'המשך' : 'לחידה הבאה' });
+      button: r.stage === 'final' ? 'המשך' : r.stage === 'hold' ? 'סגירה' : 'לחידה הבאה' });
   } else if (r.result === 'next_round') {
     apply(r, true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -482,11 +525,12 @@ function dropToken() {
 
 // ---------------- pop-up window (accessible dialog) ----------------
 const modalRoot = document.getElementById('modal');
-let modalReturn = null, modalFocusAfter = null;
-function openModal({ icon = '', kind = '', title, hideTitle = false, wide = false, body = '', html = '', button = 'סגירה', focusAfter = null }) {
+let modalReturn = null, modalFocusAfter = null, modalOk = null;
+function openModal({ icon = '', kind = '', title, hideTitle = false, wide = false, body = '', html = '', button = 'סגירה', focusAfter = null, cancel = '', onOk = null }) {
   if (modalRoot.innerHTML) closeModal(true);
   modalReturn = document.activeElement;
   modalFocusAfter = focusAfter;
+  modalOk = onOk;
   const content = html || (body ? textHtml(body) : '');
   modalRoot.innerHTML = `<div class="modal-back">
     <div class="modal pop ${kind} ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="mTitle" ${content ? 'aria-describedby="mBody"' : ''}>
@@ -494,6 +538,7 @@ function openModal({ icon = '', kind = '', title, hideTitle = false, wide = fals
       <h2 id="mTitle" class="${hideTitle ? 'sr-only' : ''}">${esc(title)}</h2>
       ${content ? `<div id="mBody" class="m-body">${content}</div>` : ''}
       <button type="button" class="full" id="mClose">${esc(button)}</button>
+      ${cancel ? `<button type="button" class="full ghost" id="mCancel" style="margin-top:8px">${esc(cancel)}</button>` : ''}
     </div></div>`;
   app.inert = true; document.getElementById('below').inert = true;
   document.body.classList.add('modal-open');
@@ -502,6 +547,7 @@ function openModal({ icon = '', kind = '', title, hideTitle = false, wide = fals
 function closeModal(silent) {
   if (!modalRoot.innerHTML) return;
   modalRoot.innerHTML = '';
+  modalOk = null;
   app.inert = false; document.getElementById('below').inert = false;
   document.body.classList.remove('modal-open');
   if (silent) return;
@@ -512,7 +558,8 @@ function closeModal(silent) {
   if (el) el.focus({ preventScroll: el.id === 'mainCard' });
 }
 modalRoot.addEventListener('click', (e) => {
-  if (e.target.id === 'mClose' || e.target.classList.contains('modal-back')) closeModal();
+  if (e.target.id === 'mClose') { const ok = modalOk; closeModal(); if (ok) ok(); }
+  else if (e.target.id === 'mCancel' || e.target.classList.contains('modal-back')) closeModal();
 });
 document.addEventListener('keydown', (e) => {
   if (!modalRoot.innerHTML) return;
@@ -614,6 +661,8 @@ pumpUploads();
 setInterval(() => {
   const t = document.getElementById('timer');
   if (t && state && state.stage !== 'finished') t.textContent = fmtDuration(elapsedSec());
+  const hl = document.getElementById('holdLeft');
+  if (hl) hl.textContent = fmtDuration(Math.max(0, Math.ceil((holdUntil - Date.now()) / 1000)));
   const box = document.getElementById('lockBox');
   if (box && !box.classList.contains('hidden')) {
     const left = Math.ceil((lockUntil - Date.now()) / 1000);

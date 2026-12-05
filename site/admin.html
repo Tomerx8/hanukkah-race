@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="style.css">
 <style>
   body { font-size: 15px; }
-  .wrap { max-width: 1200px; }
+  .wrap { max-width: 1500px; }
   .tabs { margin: 10px 0 4px; flex-wrap: wrap; }
   .tabs button { flex: 1 1 auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -24,10 +24,39 @@
   .pill.gold { border-color: var(--gold); color: var(--gold); }
   .modes button { flex: 1 1 120px; }
   .modes button.on { outline: 3px solid #fff; }
-  .station textarea { min-height: 70px; }
-  fieldset.part { border: 1px solid var(--line); border-radius: 12px; padding: 2px 14px 4px; margin: 14px 0; }
+  .route { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .route b { font-weight: 500; color: var(--muted); }
+  .route b.done { color: var(--good); }
+  .route b.now { color: var(--gold); font-weight: 800; text-decoration: underline; }
+  .route i { font-style: normal; color: #4a6198; margin: 0 3px; }
+  .station textarea { min-height: 50px; }
+  form.station .field { margin: 8px 0; }
+  form.station .field label { margin-bottom: 3px; }
+  .st-meta { display: grid; grid-template-columns: minmax(200px, 2fr) 100px minmax(200px, 1.4fr) auto; gap: 10px; align-items: end; }
+  .st-meta .field { margin: 0; }
+  .st-meta .act { padding-bottom: 12px; }
+  .chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; }
+  .chk input { width: auto; margin: 0; }
+  .chk.multi { white-space: normal; align-items: flex-start; margin-top: 6px; }
+  .chk.multi input { margin-top: 3px; }
+  .apart { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin-top: 10px; }
+  .st-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 900px) { .st-cols, .st-meta { grid-template-columns: 1fr; } }
+  fieldset.part { border: 1px solid var(--line); border-radius: 12px; padding: 2px 14px 4px; margin: 12px 0; min-width: 0; }
   fieldset.part legend { color: var(--gold2); font-weight: 700; font-size: 14px; padding: 0 6px; }
-  .imgf .thumb { width: 76px; height: 76px; object-fit: cover; border-radius: 9px; background: #000; cursor: zoom-in; border: 1px solid var(--line); }
+  form.station .imgf { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+  form.station .imgf > label { flex: 1 1 200px; margin: 0; }
+  form.station .imgf .row { flex: 0 0 auto; }
+  .pen-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 14px; color: var(--muted); }
+  .pen-row .chk { color: var(--text); }
+  .pen-row input { width: 80px; padding: 6px 8px; }
+  /* the save buttons sit under the (usually shorter) riddle column */
+  @media (min-width: 901px) {
+    .st-cols > .p-riddle { grid-column: 1; grid-row: 1; }
+    .st-cols > .p-task { grid-column: 2; grid-row: 1 / span 2; }
+    .st-cols > .st-actions { grid-column: 1; grid-row: 2; align-self: end; margin-bottom: 12px; }
+  }
+  .imgf .thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 9px; background: #000; cursor: zoom-in; border: 1px solid var(--line); }
   .imgf .upbtn { border: 1px solid var(--line); color: var(--text); background: transparent; }
   form.station[data-kind=photo] .k-text, form.station[data-kind=photo] .k-choice, form.station[data-kind=photo] .k-pen,
   form.station[data-kind=text] .k-choice, form.station[data-kind=choice] .k-text, form.station[data-kind=photo] .k-solve { display: none; }
@@ -227,11 +256,18 @@ function renderTab(full) {
 }
 
 const stationName = (id) => (ov.stations.find((s) => s.id === id) || {}).name || '—';
+// A team's route as station numbers: done ones in green, the one it is on now underlined.
+function routeHtml(t) {
+  if (!t.route) return '—';
+  const live = ['riddle', 'hold'].includes(t.stage);
+  return `<span class="route">${t.route.map((id, k) =>
+    `<b class="${k < t.step ? 'done' : live && k === t.step ? 'now' : ''}" title="${esc(stationName(id))}">${stationNum(id)}</b>`).join('<i>←</i>')}</span>`;
+}
 
 // ---------------- game tab ----------------
 function renderGame(el) {
   const s = ov.settings;
-  const active = ov.stations.filter((x) => x.active).sort((a, b) => a.position - b.position || a.id - b.id);
+  const active = sortedStations().filter((x) => x.active);
   const stateLabel = { waiting: 'ממתין לזינוק', running: 'רץ', ended: 'הסתיים' }[s.game_state];
   const since = s.started_at ? fmtDuration(((s.ended_at ? new Date(s.ended_at).getTime() : Date.now() + offset) - new Date(s.started_at).getTime()) / 1000) : '';
   const modes = [['lobby', '🟡 לובי (כולם 0%)', 'gold'], ['live', '🟢 חי (אחוזים)', 'green'], ['blackout', '⚫ האפלה', 'ghost'], ['results', '🏆 תוצאות', 'blue']];
@@ -255,30 +291,31 @@ function renderGame(el) {
     <p class="muted small">לחיצה על "זינוק" מעבירה את הלוח למצב חי. כשהצוותים מתחילים לחזור, לחצו "האפלה".</p>
   </div>
   <div class="card"><div class="label">צוותים</div><div class="scroll"><table>
-    <thead><tr><th>צוות</th><th>קוד</th><th>תחנת פתיחה</th><th>התקדמות</th><th>עכשיו מחפשים</th><th>טעויות</th><th>זמן</th><th>עונש (דק׳)</th><th></th></tr></thead>
+    <thead><tr><th>צוות</th><th>קוד</th><th>${s.game_state === 'waiting' ? 'תחנת פתיחה' : 'מסלול (מספרי תחנות)'}</th><th>התקדמות</th><th>עכשיו מחפשים</th><th>טעויות · רמזים</th><th>זמן</th><th>עונש (דק׳)</th><th></th></tr></thead>
     <tbody>${teams.map((t) => {
-      const autoOff = (teams.indexOf(t) % Math.max(1, active.length)) + 1;
       const startSel = s.game_state === 'waiting'
-        ? `<select data-off="${t.id}"><option value="">אוטומטי (${autoOff})</option>${active.map((st, i) => `<option value="${i + 1}" ${t.start_offset === i + 1 ? 'selected' : ''}>${i + 1}. ${esc(st.name)}</option>`).join('')}</select>`
-        : (t.route ? esc(stationName(t.route[0])) : '—');
-      const now = { waiting: '—', riddle: esc(stationName(t.current_station)) + (t.photo_state === 'pending' ? ' <span class="pill gold">📸 מחכים לאישור</span>' : t.photo_state === 'rejected' ? ' <span class="pill bad">📸 צילום חוזר</span>' : ''), final: '<span class="pill gold">בדרך חזרה</span>', finished: '<span class="pill good">סיימו 🏁</span>', ended: 'לא סיימו' }[t.stage];
+        ? `<select data-start="${t.id}"><option value="">בהגרלה</option>${active.map((st) => `<option value="${st.id}" ${t.start_station === st.id ? 'selected' : ''}>${stationNum(st.id)}. ${esc(st.name)}</option>`).join('')}</select>`
+        : routeHtml(t);
+      const now = { waiting: '—', riddle: esc(stationName(t.current_station)) + (t.photo_state === 'pending' ? ' <span class="pill gold">📸 מחכים לאישור</span>' : t.photo_state === 'rejected' ? ' <span class="pill bad">📸 צילום חוזר</span>' : ''),
+        hold: '<span class="pill gold">⏳ המתנת רמז</span>' + (t.current_station ? ' ' + esc(stationName(t.current_station)) : ''),
+        final: '<span class="pill gold">בדרך חזרה</span>', finished: '<span class="pill good">סיימו 🏁</span>', ended: 'לא סיימו' }[t.stage];
       const locked = t.locked_until ? `<span class="pill bad">נעול</span>` : '';
       return `<tr>
         <td><b>${esc(t.name)}</b></td><td>${esc(t.pin)}</td><td>${startSel}</td>
         <td>${t.total ? `${Math.min(t.step, t.total)}/${t.total}` : '—'}</td>
-        <td>${now} ${locked}</td><td>${t.wrong_total}</td>
+        <td>${now} ${locked}</td><td>${t.wrong_total}${t.hints ? ` · 💡${t.hints}` : ''}</td>
         <td class="timer">${t.elapsed_sec != null ? fmtDuration(t.elapsed_sec) : ''}</td>
         <td><input type="number" min="0" step="1" style="width:70px" data-pen="${t.id}" value="${Math.round(t.penalty_sec / 60)}"></td>
         <td style="white-space:nowrap">
           ${t.stage === 'riddle' ? `<button class="sm ghost" data-act="skip" data-id="${t.id}" title="דילוג על התחנה הנוכחית">דילוג</button>` : ''}
           ${t.step > 0 ? `<button class="sm ghost" data-act="back" data-id="${t.id}" title="חזרה תחנה אחת">חזרה</button>` : ''}
-          ${t.locked_until ? `<button class="sm ghost" data-act="unlock" data-id="${t.id}">שחרור נעילה</button>` : ''}
+          ${t.locked_until || t.hold_until ? `<button class="sm ghost" data-act="unlock" data-id="${t.id}">שחרור נעילה</button>` : ''}
           ${t.stage === 'final' ? `<button class="sm ghost" data-act="finish" data-id="${t.id}">סימון סיום</button>` : ''}
           <button class="sm ghost" data-act="delete" data-id="${t.id}" title="מחיקת צוות">🗑</button>
         </td></tr>`;
     }).join('') || '<tr><td colspan="9" class="muted">עוד לא נרשמו צוותים. השחקנים פותחים צוות מהקישור הראשי או מקוד ה-QR שעל הטלוויזיה.</td></tr>'}</tbody>
   </table></div>
-  <p class="muted small">"תחנת פתיחה" אוטומטית מסובבת את הצוותים בין התחנות לפי סדר ההרשמה, כך שכל תחנה מקבלת צוות אחד או שניים בהתחלה. לכל צוות אותו סדר תחנות במעגל, מנקודת פתיחה אחרת.</p></div>
+  <p class="muted small">ברגע הזינוק כל צוות מקבל בהגרלה סדר תחנות משלו: אין שני צוותים עם אותו סדר, תחנות שמסומנות "לא ברצף" לא באות זו אחר זו, ובכל שלב של המרוץ הצוותים מפוזרים בין התחנות (לכל היותר ${Math.max(1, Math.ceil(teams.length / Math.max(1, active.length)))} צוותים באותה תחנה באותו שלב). אפשר לקבוע לצוות תחנת פתיחה ביד לפני הזינוק.</p></div>
 
   ${ranking.length ? `<div class="card"><div class="label">דירוג (כולל עונשים)</div><table><tbody>${ranking.map((t, i) => `
     <tr><td>${i + 1}</td><td><b>${esc(t.name)}</b></td><td class="timer">${fmtDuration(t.elapsed_sec + t.penalty_total)}</td>
@@ -286,12 +323,12 @@ function renderGame(el) {
 
   <div class="card"><div class="label">תשובות אחרונות</div><div class="scroll"><table><tbody>${ov.attempts.map((a) => `
     <tr><td class="muted small">${new Date(a.at).toLocaleTimeString('he-IL')}</td><td>${esc(a.team)}</td><td>${esc(a.station)}</td>
-    <td>${esc(a.answer)}</td><td>${a.correct ? '<span class="pill good">נכון</span>' : '<span class="pill bad">שגוי</span>'}</td></tr>`).join('') || '<tr><td class="muted">אין עדיין</td></tr>'}</tbody></table></div></div>`;
+    <td>${esc(a.answer)}</td><td>${a.correct === null ? '<span class="pill gold">רמז</span>' : a.correct ? '<span class="pill good">נכון</span>' : '<span class="pill bad">שגוי</span>'}</td></tr>`).join('') || '<tr><td class="muted">אין עדיין</td></tr>'}</tbody></table></div></div>`;
 
   const b = (id, fn) => { const x = document.getElementById(id); if (x) x.onclick = fn; };
   b('start', async () => {
     if (!confirm(`לזנק עכשיו? ${teams.length} צוותים יקבלו את החידה הראשונה.`)) return;
-    await call('admin_start'); toast('🚀 יצאו לדרך!'); load(false);
+    await call('admin_start'); toast('🚀 יצאו לדרך! לכל צוות הוגרל מסלול משלו.'); load(false);
   });
   b('end', async () => { if (confirm('לסיים את המשחק לכולם?')) { await call('admin_end'); load(false); } });
   b('reset', async () => {
@@ -300,8 +337,8 @@ function renderGame(el) {
     await call('admin_reset', { p_delete_teams: del }); toast('המשחק אופס'); load(false);
   });
   el.querySelectorAll('[data-m]').forEach((x) => x.onclick = async () => { await call('admin_set_mode', { p_mode: x.dataset.m }); load(false); });
-  el.querySelectorAll('[data-off]').forEach((x) => x.onchange = async () => {
-    await call('admin_team', { p_team_id: +x.dataset.off, p_action: 'offset', p_value: x.value ? +x.value : null }); load(false);
+  el.querySelectorAll('[data-start]').forEach((x) => x.onchange = async () => {
+    await call('admin_team', { p_team_id: +x.dataset.start, p_action: 'start', p_value: x.value ? +x.value : null }); load(false);
   });
   el.querySelectorAll('[data-pen]').forEach((x) => x.onchange = async () => {
     await call('admin_team', { p_team_id: +x.dataset.pen, p_action: 'penalty', p_value: Math.max(0, +x.value || 0) * 60 }); toast('העונש נשמר'); x.blur(); load(false);
@@ -323,10 +360,14 @@ function renderStations(el) {
   el.innerHTML = `
   <div class="card"><div class="label">איך זה עובד</div>
     <p class="small" style="margin:0">לכל תחנה יש <b>חידת מיקום</b> (מה הצוות רואה כדי למצוא את התחנה, אפשר עם תמונה ועם תיבת תשובה) ו<b>משימה</b> (מה מופיע כשסורקים את הקוד בתחנה): שאלה פתוחה, שאלה אמריקאית או סדרה של כמה שאלות אמריקאיות, או משימת צילום שמחכה לאישור שלך.
-    אחרי שהמשימה נפתרה, הצוות מקבל את חידת המיקום של התחנה הבאה במסלול שלו. אחרי כל התחנות מופיעה הודעת הסיום.
-    הסדר כאן הוא סדר המעגל: כל צוות עובר את כל התחנות לפי הסדר הזה, ומתחיל מנקודה אחרת.</p></div>
-  ${sts.map((st, i) => stationForm(st, i)).join('')}
+    אחרי שהמשימה נפתרה, הצוות מקבל את חידת המיקום של התחנה הבאה במסלול שלו. אחרי כל התחנות הפעילות מופיעה הודעת הסיום.
+    ברגע הזינוק כל צוות מקבל סדר תחנות משלו בהגרלה, רק מהתחנות הפעילות. המספר של תחנה כאן הוא רק לנוחות שלך (הוא מופיע גם על הקוד המודפס).
+    "לא ברצף עם" מונע מעבר ישיר בין שתי תחנות, לשני הכיוונים.</p></div>
+  ${sts.map((st, i) => stationForm(st, i, sts)).join('')}
   <div class="row noprint"><button class="blue" id="addSt">+ הוספת תחנה</button></div>
+  <div class="card"><div class="label">💡 רמזים</div>
+    <div class="row"><label for="hintPen" class="small grow" style="margin:0">כל רמז שצוות פותח, בחידת מיקום או במשימה, מוסיף המתנה בסוף התחנה, לפני שמופיעה החידה הבאה. צוות שפתח את שני הרמזים של תחנה ממתין פעמיים. שניות המתנה לכל רמז:</label>
+      <input type="number" min="0" id="hintPen" value="${s.hint_penalty_sec ?? 15}" style="width:90px"><button class="sm" id="saveHintPen" type="button">שמירה</button></div></div>
   <div class="card gold"><div class="label">🏁 הודעת הסיום (מופיעה אחרי שהצוות סיים את כל התחנות)</div>
     <textarea id="finalR" rows="4">${esc(s.final_riddle)}</textarea>
     <p class="muted small">מתחת להודעה הצוות רואה: "חזרתם? סרקו את קוד הסיום כדי לעצור את השעון."</p>
@@ -338,11 +379,16 @@ function renderStations(el) {
     const next = (sts.length ? Math.max(...sts.map((x) => x.position)) : 0) + 1;
     const div = document.createElement('div');
     div.innerHTML = stationForm({ position: next, name: '', kind: 'text', question: '', answers: [], rounds: [],
-      penalty_first: 5, penalty_next: 10, location_riddle: '', riddle_answers: [], active: true }, sts.length);
+      penalty_first: 5, penalty_next: 10, location_riddle: '', riddle_answers: [], apart: [], active: true }, sts.length, sts);
     const f = div.firstElementChild;
     document.getElementById('addSt').parentElement.before(f);
     wireStationForm(f, el);
     f.elements.name.focus();
+  };
+  document.getElementById('saveHintPen').onclick = async () => {
+    const v = Math.max(0, Math.round(+document.getElementById('hintPen').value || 0));
+    await call('admin_save_settings', { p_final_riddle: null, p_lockout_base: null, p_lockout_max: null, p_hint_penalty: v });
+    toast(`נשמר: ${v} שניות לכל רמז`); await load(false); renderStations(el);
   };
   document.getElementById('saveFinal').onclick = async () => {
     await call('admin_save_settings', { p_final_riddle: document.getElementById('finalR').value,
@@ -417,6 +463,7 @@ function wireStationForm(f, el) {
       active: f.elements.active.checked,
       location_riddle: g('riddle'), riddle_image: g('riddle_image'), riddle_answers: lines('riddle_answers'),
       question: g('question'), image: g('image'), hint: g('hint'), explain_image: g('explain_image'),
+      riddle_hint: g('riddle_hint'), riddle_hint_after_answer: f.elements.riddle_hint_after_answer.checked, apart: [...f.querySelectorAll('input[name=apart]:checked')].map((x) => +x.value),
       ...textToAnswers(g('answers')), rounds: [],
       penalty_first: Math.max(0, Math.round(+g('penalty_first') || 0)), penalty_next: Math.max(0, Math.round(+g('penalty_next') || 0))
     };
@@ -480,43 +527,59 @@ function imgField(name, val, label, cls = '') {
     </div></div>`;
 }
 
-// Room for every line of the text, plus one.
-const rowsFor = (t, min = 3) => Math.max(min, String(t || '').split('\n').length + 1);
+// Room for the text plus one line (a long line wraps at about 75 letters), up to max lines:
+// a longer text scrolls inside its box, so a whole station fits on one screen.
+const rowsFor = (t, min = 3, max = 8) => {
+  const lines = String(t || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 75)), 0);
+  return Math.min(max, Math.max(min, lines + 1));
+};
 
-function stationForm(st, i) {
+// Every station has a number: its place in the list below (and on its printed QR).
+const sortedStations = () => [...ov.stations].sort((a, b) => a.position - b.position || a.id - b.id);
+const stationNum = (id) => sortedStations().findIndex((x) => x.id === id) + 1;
+
+// One station on one screen: the location riddle and the task side by side.
+function stationForm(st, i, all = []) {
   const kind = st.kind || 'text';
+  const others = all.filter((o) => o.id && o.id !== st.id);
+  const isApart = (o) => (st.apart || []).includes(o.id) || (o.apart || []).includes(st.id);
+  const pen = ov.settings.hint_penalty_sec ?? 15;
+  const hintNote = pen ? `, וממתין ${pen} שניות בסוף התחנה` : '';
   return `<form class="card station" ${st.id ? `data-id="${st.id}"` : ''} data-kind="${kind}">
-    <div class="row"><div class="label grow">${st.id ? `תחנה ${i + 1}` : 'תחנה חדשה'} ${st.active ? '' : '<span class="pill bad">כבויה</span>'}</div>
-      <label class="small"><input type="checkbox" name="active" ${st.active ? 'checked' : ''} style="width:auto"> פעילה</label></div>
-    <div class="grid2">
+    <div class="label">${st.id ? `תחנה ${i + 1}` : 'תחנה חדשה'} ${st.active ? '' : '<span class="pill bad">כבויה</span>'}</div>
+    <div class="st-meta">
       <div class="field"><label>מיקום פיזי (רק לך, השחקנים לא רואים)</label><input name="name" value="${esc(st.name)}" required></div>
-      <div class="row">
-        <div class="field" style="width:90px"><label>סדר במעגל</label><input name="position" type="number" value="${st.position}"></div>
-        <div class="field grow"><label>סוג משימה</label><select name="kind">
-          ${KINDS.map(([k, l]) => `<option value="${k}" ${kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      </div>
+      <div class="field"><label>מספר ברשימה</label><input name="position" type="number" value="${st.position}"></div>
+      <div class="field"><label>סוג משימה</label><select name="kind">
+        ${KINDS.map(([k, l]) => `<option value="${k}" ${kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <label class="chk act"><input type="checkbox" name="active" ${st.active ? 'checked' : ''}> פעילה</label>
     </div>
-    <fieldset class="part"><legend>🧭 חידת המיקום: מה הצוות רואה כדי למצוא את התחנה</legend>
+    ${others.length ? `<div class="apart" title="צוות לא יעבור ישר בין התחנה הזאת לתחנה מסומנת, לשום כיוון"><span class="small muted">🚫 לא ברצף עם:</span>
+      ${others.map((o) => `<label class="chk small"><input type="checkbox" name="apart" value="${o.id}" ${isApart(o) ? 'checked' : ''}> ${esc(o.name || 'תחנה חדשה')}</label>`).join('')}</div>` : ''}
+    <div class="st-cols">
+    <fieldset class="part p-riddle"><legend>🧭 חידת המיקום: מה הצוות רואה כדי למצוא את התחנה</legend>
       <div class="field"><label>טקסט החידה</label><textarea name="riddle" rows="${rowsFor(st.location_riddle)}">${esc(st.location_riddle)}</textarea></div>
       ${imgField('riddle_image', st.riddle_image, 'תמונה או איור לחידה (לא חובה)')}
       <div class="field"><label>תיבת תשובה מתחת לחידה (לא חובה): תשובות נכונות, אחת בכל שורה. תשובה נכונה רק מאשרת לצוות שהוא בכיוון. השאירו ריק כדי שלא תהיה תיבה.</label>
         <textarea name="riddle_answers" rows="${rowsFor((st.riddle_answers || []).join('\n'), 2)}">${esc((st.riddle_answers || []).join('\n'))}</textarea></div>
+      <div class="field"><label>💡 רמז לחידת המיקום (לא חובה): הצוות פותח אותו בכפתור "רמז"${hintNote}</label><textarea name="riddle_hint" rows="${rowsFor(st.riddle_hint, 2)}">${esc(st.riddle_hint || '')}</textarea>
+        <label class="chk multi small"><input type="checkbox" name="riddle_hint_after_answer" ${st.riddle_hint_after_answer ? 'checked' : ''}> להציג את כפתור הרמז רק אחרי שהצוות כתב תשובה נכונה בתיבת התשובה (בלי תיבת תשובה הסימון לא משנה כלום)</label></div>
     </fieldset>
-    <fieldset class="part"><legend>❓ המשימה: מה מופיע כשסורקים את הקוד בתחנה</legend>
+    <fieldset class="part p-task"><legend>❓ המשימה: מה מופיע כשסורקים את הקוד בתחנה</legend>
       <div class="field"><label>טקסט המשימה</label><textarea name="question" rows="${rowsFor(st.question)}">${esc(st.question)}</textarea></div>
       ${imgField('image', st.image, 'תמונה למשימה (לא חובה)')}
       <div class="field k-text"><label>✅ תשובות נכונות, אחת בכל שורה. רווחים, ניקוד, פיסוק ואותיות סופיות לא משנים, ומילה אחת נוספת מתקבלת (שם משפחה, למשל). תשובה שהיא רק מספר מתקבלת גם בתוך משפט ("בשנת 63"). שורה שמתחילה ב"הסבר:" אינה תשובה: היא מופיעה בחלון "נכון!" אחרי תשובה נכונה (לא חובה).</label>
-        <textarea name="answers" rows="${rowsFor(answersToText(st))}" dir="auto">${esc(answersToText(st))}</textarea></div>
+        <textarea name="answers" rows="${rowsFor(answersToText(st), 3, 9)}" dir="auto">${esc(answersToText(st))}</textarea></div>
       <div class="field k-choice"><label>🔘 אפשרויות: אחת בכל שורה, עם כוכבית * בתחילת האפשרות הנכונה. שורה שמתחילה ב"הסבר:" מופיעה בחלון "נכון!" אחרי בחירה נכונה (לא חובה), גם בשאלה אחת וגם אחרי כל שאלה בסדרה. בסדרה של כמה שאלות, שורה ריקה מפרידה בין השאלות.</label>
-        <textarea name="rounds" rows="${rowsFor(roundsToText(st.rounds), 6)}">${esc(roundsToText(st.rounds))}</textarea></div>
+        <textarea name="rounds" rows="${rowsFor(roundsToText(st.rounds), 6, 10)}">${esc(roundsToText(st.rounds))}</textarea></div>
       ${imgField('explain_image', st.explain_image, '🖼 תמונה לחלון "נכון!" (לא חובה): מופיעה כשהצוות פותר את המשימה, יחד עם ההסבר אם יש', 'k-solve')}
-      <div class="grid2 k-pen">
-        <div class="field"><label>⏱ המתנה אחרי טעות ראשונה (שניות, 0 = בלי עונש)</label><input name="penalty_first" type="number" min="0" value="${st.penalty_first ?? 5}"></div>
-        <div class="field"><label>⏱ המתנה אחרי כל טעות נוספת (שניות)</label><input name="penalty_next" type="number" min="0" value="${st.penalty_next ?? 10}"></div>
-      </div>
-      <div class="field"><label>💡 רמז (לא חובה): הצוות פותח אותו בכפתור "רמז"</label><textarea name="hint" rows="${rowsFor(st.hint, 2)}">${esc(st.hint || '')}</textarea></div>
+      <div class="field k-pen pen-row"><span>⏱ המתנה אחרי טעות, בשניות (0 = בלי עונש):</span>
+        <label class="chk">אחרי הראשונה <input name="penalty_first" type="number" min="0" value="${st.penalty_first ?? 5}"></label>
+        <label class="chk">אחרי כל טעות נוספת <input name="penalty_next" type="number" min="0" value="${st.penalty_next ?? 10}"></label></div>
+      <div class="field"><label>💡 רמז למשימה (לא חובה): הצוות פותח אותו בכפתור "רמז"${hintNote}</label><textarea name="hint" rows="${rowsFor(st.hint, 2)}">${esc(st.hint || '')}</textarea></div>
     </fieldset>
-    <div class="row"><button type="submit">שמירה</button>${st.id ? '<button type="button" class="ghost" data-del>מחיקה</button>' : ''}</div>
+    <div class="row st-actions"><button type="submit">שמירה</button>${st.id ? '<button type="button" class="ghost" data-del>מחיקה</button>' : ''}</div>
+    </div>
   </form>`;
 }
 
@@ -559,15 +622,15 @@ document.getElementById('lightbox').onclick = (e) => e.currentTarget.classList.a
 function qrSvg(text) { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
 
 function renderQr(el) {
-  const sts = ov.stations.filter((x) => x.active).sort((a, b) => a.position - b.position || a.id - b.id);
+  const sts = sortedStations();
   el.innerHTML = `
     <div class="card noprint"><div class="row"><div class="grow small">
-      כל קוד מוביל לכתובת סודית משלו, כך שאי אפשר לנחש את הקוד הבא. קודים של תחנות שכבו לא מודפסים.
+      כל קוד מוביל לכתובת סודית משלו, כך שאי אפשר לנחש את הקוד הבא. יש כאן קוד לכל תחנה, גם לתחנה כבויה, כדי שאפשר יהיה להחליט ביום המשחק אילו תחנות להפעיל. הקוד של תחנה לא משתנה כשמשנים את השם שלה.
       בהדפסה כל קוד יוצא בדף נפרד. <b>בדקו כל קוד עם הטלפון לפני שתולים אותו.</b><br>
       את <b>קוד הסיום</b> שימו בחדר הישיבות במקום נפרד מקוד התחנה שבחדר (למשל אצלך על השולחן).</div>
       <button onclick="window.print()">🖨 הדפסה</button></div></div>
     <div class="qrs">
-      ${sts.map((st, i) => `<div class="qrcard"><h3>🕎 מרוץ חנוכה</h3><div class="sub">מצאתם תחנה! סרקו את הקוד</div>
+      ${sts.map((st, i) => `<div class="qrcard">${st.active ? '' : '<div class="noprint"><span class="pill bad">כבויה כרגע</span></div>'}<h3>🕎 מרוץ חנוכה</h3><div class="sub">מצאתם תחנה! סרקו את הקוד</div>
         <div class="q">${qrSvg(stationUrl(st.token))}</div>
         <div class="tag">${i + 1} · ${esc(st.name)}</div><a href="${stationUrl(st.token)}" target="_blank">${stationUrl(st.token)}</a></div>`).join('')}
       <div class="qrcard"><h3>🏁 קו הסיום</h3><div class="sub">סרקו כדי לעצור את השעון</div>

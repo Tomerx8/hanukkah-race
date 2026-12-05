@@ -63,7 +63,8 @@ create table if not exists game.settings (
   final_riddle     text not null default '',
   finish_token     text not null default game.new_token(),
   lockout_base_sec int not null default 20,
-  lockout_max_sec  int not null default 300
+  lockout_max_sec  int not null default 300,
+  hint_penalty_sec int not null default 15   -- wait at the end of a station for every hint the team opened there
 );
 
 create table if not exists game.stations (
@@ -79,12 +80,15 @@ create table if not exists game.stations (
   penalty_first   int not null default 5,     -- seconds of waiting after the first wrong answer
   penalty_next    int not null default 10,    -- seconds after every further wrong answer
   image           text,                       -- picture shown with the task
-  hint            text,                       -- optional hint behind a "רמז" button
+  hint            text,                       -- optional hint for the task, behind a "רמז" button
   explanation     text,                       -- open question: shown in the "נכון!" window after a right answer
   explain_image   text,                       -- picture in the "נכון!" window once the task is solved
   location_riddle text not null default '',
   riddle_image    text,                       -- picture shown with the location riddle
   riddle_answers  text[] not null default '{}', -- optional answer box under the location riddle
+  riddle_hint     text,                       -- optional hint for the location riddle
+  riddle_hint_after_answer boolean not null default false, -- the hint button appears only after a right answer in the box
+  apart           int[] not null default '{}', -- stations a team never goes to straight from this one (or back)
   active          boolean not null default true
 );
 
@@ -93,9 +97,11 @@ create table if not exists game.teams (
   name         text not null,
   pin          text not null,
   secret       text not null unique default game.new_token() || game.new_token(),
-  start_offset int,
-  route        int[],
+  start_offset int,                         -- (old versions: start station by its number)
+  start_station int,                        -- start station chosen by hand, or null for a random one
+  route        int[],                       -- the team's own order of stations, drawn at the start
   step         int not null default 0,
+  hold_until   timestamptz,                 -- hint penalty: the next riddle shows only after this
   finished_at  timestamptz,
   penalty_sec  int not null default 0,
   created_at   timestamptz not null default now()
@@ -111,6 +117,8 @@ create table if not exists game.progress (
   skipped      boolean not null default false,
   round        int not null default 0,      -- current round of a multiple-choice series
   riddle_solved_at timestamptz,             -- the team typed the location riddle's answer
+  riddle_hint_at timestamptz,               -- the team opened the location riddle's hint
+  hint_at      timestamptz,                 -- the team opened the task's hint
   primary key (team_id, station_id)
 );
 
@@ -151,6 +159,14 @@ alter table game.stations drop constraint if exists stations_kind_check;
 alter table game.stations add constraint stations_kind_check check (kind in ('text', 'photo', 'choice'));
 alter table game.progress add column if not exists round int not null default 0;
 alter table game.progress add column if not exists riddle_solved_at timestamptz;
+alter table game.progress add column if not exists riddle_hint_at timestamptz;
+alter table game.progress add column if not exists hint_at timestamptz;
+alter table game.stations add column if not exists riddle_hint text;
+alter table game.stations add column if not exists riddle_hint_after_answer boolean not null default false;
+alter table game.stations add column if not exists apart int[] not null default '{}';
+alter table game.teams add column if not exists start_station int;
+alter table game.teams add column if not exists hold_until timestamptz;
+alter table game.settings add column if not exists hint_penalty_sec int not null default 15;
 
 revoke all on all tables in schema game from public;
 
@@ -236,14 +252,44 @@ begin
   if s.game_state = 'waiting' or t.route is null then return 'waiting'; end if;
   if t.finished_at is not null then return 'finished'; end if;
   if s.game_state = 'ended' then return 'ended'; end if;
+  -- A team that opened hints waits at the end of the station before its next riddle.
+  if t.hold_until is not null and t.hold_until > now() then return 'hold'; end if;
   if t.step >= n then return 'final'; end if;
   return 'riddle';
 end $$;
 
+-- How many hints (0, 1 or 2) a team opened for a station: its location riddle and its task.
+create or replace function game.hints_used(p_team int, p_station int) returns int
+language sql stable as $$
+  select coalesce((select (riddle_hint_at is not null)::int + (hint_at is not null)::int
+                   from game.progress where team_id = p_team and station_id = p_station), 0)
+$$;
+
+-- A station is solved: the team moves on. For every hint it opened there (location
+-- riddle and task), it first waits hint_penalty_sec seconds.
+create or replace function game.advance(p_team int, p_station int) returns void
+language plpgsql as $$
+declare wait_sec int;
+begin
+  wait_sec := game.hints_used(p_team, p_station) * (select hint_penalty_sec from game.settings where id = 1);
+  update game.teams
+     set step = step + 1,
+         hold_until = case when wait_sec > 0 then now() + make_interval(secs => wait_sec) end
+   where id = p_team;
+end $$;
+
+-- A station marked "hint after answer" shows its riddle hint only once the team
+-- answered the riddle's box right. Without an answer box the mark does nothing.
+create or replace function game.riddle_hint_ready(stn game.stations, p game.progress) returns boolean
+language sql stable as $$
+  select not coalesce(stn.riddle_hint_after_answer, false)
+      or coalesce(cardinality(stn.riddle_answers), 0) = 0
+      or p.riddle_solved_at is not null $$;
+
 create or replace function game.team_json(p_team_id int) returns jsonb
 language plpgsql stable as $$
 declare
-  t game.teams; s game.settings; n int; st text; riddle text; nxt game.stations; solved boolean;
+  t game.teams; s game.settings; n int; st text; riddle text; nxt game.stations; p game.progress;
 begin
   select * into t from game.teams where id = p_team_id;
   select * into s from game.settings where id = 1;
@@ -251,9 +297,8 @@ begin
   st := game.stage(t);
   if st = 'riddle' then
     select * into nxt from game.stations where id = t.route[t.step + 1];
+    select * into p from game.progress where team_id = t.id and station_id = nxt.id;
     riddle := nxt.location_riddle;
-    solved := exists (select 1 from game.progress
-                      where team_id = t.id and station_id = nxt.id and riddle_solved_at is not null);
   elsif st = 'final' then
     riddle := s.final_riddle;
   end if;
@@ -269,7 +314,14 @@ begin
     'riddle', riddle,
     'riddle_image', nxt.riddle_image,
     'riddle_input', coalesce(cardinality(nxt.riddle_answers), 0) > 0,
-    'riddle_solved', coalesce(solved, false),
+    'riddle_solved', p.riddle_solved_at is not null,
+    -- The hint's text reaches the phone only once the team chose to open it. A station
+    -- can keep the hint button hidden until the riddle's answer box was answered right.
+    'riddle_has_hint', coalesce(btrim(nxt.riddle_hint), '') <> '' and game.riddle_hint_ready(nxt, p),
+    'riddle_hint', case when p.riddle_hint_at is not null then nxt.riddle_hint end,
+    'hint_penalty', s.hint_penalty_sec,
+    'hold_left', case when st = 'hold' then greatest(1, ceil(extract(epoch from (t.hold_until - now()))))::int end,
+    'hold_hints', case when st = 'hold' then game.hints_used(t.id, t.route[t.step]) end,
     'photo_state', case when st = 'riddle' then game.photo_state(t.id, t.route[t.step + 1]) end,
     'finished_at', t.finished_at,
     'penalty_sec', game.penalty_total(t.id)
@@ -300,6 +352,7 @@ begin
     if st = 'finished' then return jsonb_build_object('status', 'finished'); end if;
     if st = 'waiting' then return jsonb_build_object('status', 'not_started'); end if;
     if st = 'ended' then return jsonb_build_object('status', 'ended'); end if;
+    if st = 'hold' then return jsonb_build_object('status', 'hold'); end if;
     if st = 'final' then return jsonb_build_object('status', 'finish_ready'); end if;
     return jsonb_build_object('status', 'finish_early');
   end if;
@@ -308,6 +361,9 @@ begin
   if stn.id is null then return jsonb_build_object('status', 'unknown'); end if;
   if st = 'waiting' then return jsonb_build_object('status', 'not_started'); end if;
   if st in ('ended', 'finished') then return jsonb_build_object('status', st); end if;
+  if st = 'hold' and not (stn.id = any (t.route[1:t.step])) then
+    return jsonb_build_object('status', 'hold');
+  end if;
 
   if st = 'riddle' and stn.id = t.route[t.step + 1] then
     select * into p from game.progress where team_id = t.id and station_id = stn.id;
@@ -322,7 +378,9 @@ begin
       'penalty_first', stn.penalty_first,
       'penalty_next', stn.penalty_next,
       'image', stn.image,
-      'hint', stn.hint,
+      'has_hint', coalesce(btrim(stn.hint), '') <> '',
+      'hint', case when p.hint_at is not null then stn.hint end,
+      'hint_penalty', s.hint_penalty_sec,
       'choice', case when stn.kind = 'choice' then game.choice_json(stn, p.round) end,
       'photo_state', game.photo_state(t.id, stn.id));
   end if;
@@ -403,7 +461,7 @@ begin
   if ok then
     update game.progress set solved_at = now(), locked_until = null
      where team_id = t.id and station_id = stn.id;
-    update game.teams set step = step + 1 where id = t.id;
+    perform game.advance(t.id, stn.id);
     return game.team_json(t.id)
       || jsonb_build_object('result', 'correct', 'explain', nullif(btrim(coalesce(stn.explanation, '')), ''),
                             'explain_image', stn.explain_image);
@@ -454,7 +512,7 @@ begin
     if p.round + 1 >= total then
       update game.progress set solved_at = now(), locked_until = null, round = p.round + 1
        where team_id = t.id and station_id = stn.id;
-      update game.teams set step = step + 1 where id = t.id;
+      perform game.advance(t.id, stn.id);
       return game.team_json(t.id)
         || jsonb_build_object('result', 'correct', 'explain', expl, 'explain_image', stn.explain_image);
     end if;
@@ -499,6 +557,52 @@ begin
   return game.team_json(t.id) || jsonb_build_object('result', case when ok then 'correct' else 'wrong' end);
 end $$;
 
+-- A hint: 'riddle' for the location riddle the team is solving now, 'task' for the
+-- task of the station it scanned. The text is sent only now, and the station
+-- remembers it was opened: the team waits hint_penalty_sec at the end of that station.
+create or replace function public.open_hint(p_secret text, p_which text, p_token text default null)
+returns jsonb language plpgsql security definer set search_path = game, public as $$
+declare t game.teams; stn game.stations; p game.progress; sc jsonb; was timestamptz; txt text;
+begin
+  t := game.team_for(p_secret, true);
+  if p_which = 'riddle' then
+    if game.stage(t) <> 'riddle' then
+      return game.team_json(t.id) || jsonb_build_object('result', 'stale');
+    end if;
+    select * into stn from game.stations where id = t.route[t.step + 1];
+    txt := nullif(btrim(coalesce(stn.riddle_hint, '')), '');
+    select * into p from game.progress where team_id = t.id and station_id = stn.id;
+    if txt is null or not game.riddle_hint_ready(stn, p) then
+      return game.team_json(t.id) || jsonb_build_object('result', 'stale');
+    end if;
+    was := p.riddle_hint_at;
+    insert into game.progress (team_id, station_id, riddle_hint_at) values (t.id, stn.id, now())
+    on conflict (team_id, station_id) do update
+      set riddle_hint_at = coalesce(game.progress.riddle_hint_at, now());
+    if was is null then
+      insert into game.attempts (team_id, station_id, answer, correct) values (t.id, stn.id, '💡 רמז לחידת המיקום', null);
+    end if;
+    return game.team_json(t.id) || jsonb_build_object('result', 'ok', 'hint', stn.riddle_hint);
+  elsif p_which = 'task' then
+    sc := game.scan_json(t, p_token);
+    if sc->>'status' is distinct from 'question' then
+      return game.team_json(t.id) || jsonb_build_object('result', 'stale', 'scan', sc);
+    end if;
+    select * into stn from game.stations where token = p_token;
+    txt := nullif(btrim(coalesce(stn.hint, '')), '');
+    if txt is null then return game.team_json(t.id) || jsonb_build_object('result', 'stale', 'scan', sc); end if;
+    select hint_at into was from game.progress where team_id = t.id and station_id = stn.id;
+    insert into game.progress (team_id, station_id, hint_at) values (t.id, stn.id, now())
+    on conflict (team_id, station_id) do update set hint_at = coalesce(game.progress.hint_at, now());
+    if was is null then
+      insert into game.attempts (team_id, station_id, answer, correct) values (t.id, stn.id, '💡 רמז למשימה', null);
+    end if;
+    return game.team_json(t.id)
+      || jsonb_build_object('result', 'ok', 'hint', stn.hint, 'scan', game.scan_json(t, p_token));
+  end if;
+  raise exception 'BAD_ACTION';
+end $$;
+
 -- A photo task waits for the admin: the photo is stored as 'pending', and the
 -- team moves on only when the admin approves it (see admin_judge).
 create or replace function public.submit_photo(p_secret text, p_token text)
@@ -540,10 +644,12 @@ begin
     teams := '[]'::jsonb;
   elsif s.board_mode = 'results' then
     select coalesce(jsonb_agg(r order by r.rk), '[]') into teams from (
-      select row_number() over (order by (finished_at is null), total_sec, step desc) rk,
-             name, total_sec, penalty_sec, finished_at is not null as finished
+      select row_number() over (order by (finished_at is null), total_sec, step desc, id) rk,
+             name, total_sec, penalty_sec, finished_at is not null as finished,
+             least(step, n) as done, n as total
       from (
-        select t.name, t.step, t.finished_at, game.penalty_total(t.id) penalty_sec,
+        select t.id, t.name, t.step, t.finished_at, game.penalty_total(t.id) penalty_sec,
+               coalesce(array_length(t.route, 1), 0) n,
                extract(epoch from (t.finished_at - s.started_at))::int + game.penalty_total(t.id) total_sec
         from game.teams t
       ) x
@@ -600,7 +706,7 @@ begin
     'settings', to_jsonb(s) - 'admin_hash',
     'stations', (select coalesce(jsonb_agg(to_jsonb(x) order by x.position, x.id), '[]') from game.stations x),
     'teams', (select coalesce(jsonb_agg(jsonb_build_object(
-        'id', t.id, 'name', t.name, 'pin', t.pin, 'start_offset', t.start_offset,
+        'id', t.id, 'name', t.name, 'pin', t.pin, 'start_station', t.start_station,
         'route', t.route, 'step', t.step, 'total', coalesce(array_length(t.route, 1), 0),
         'stage', game.stage(t),
         'photo_state', case when game.stage(t) = 'riddle' then game.photo_state(t.id, t.route[t.step + 1]) end,
@@ -610,7 +716,9 @@ begin
         'penalty_sec', t.penalty_sec,
         'penalty_total', game.penalty_total(t.id),
         'wrong_total', (select coalesce(sum(wrong_count), 0) from game.progress p where p.team_id = t.id),
-        'locked_until', (select max(locked_until) from game.progress p where p.team_id = t.id and locked_until > now())
+        'locked_until', (select max(locked_until) from game.progress p where p.team_id = t.id and locked_until > now()),
+        'hold_until', case when t.hold_until > now() then t.hold_until end,
+        'hints', (select count(riddle_hint_at) + count(hint_at) from game.progress p where p.team_id = t.id)
       ) order by t.id), '[]') from game.teams t),
     'photos', (select coalesce(jsonb_agg(jsonb_build_object(
         'id', ph.id, 'team', t.name, 'station', st.name, 'path', ph.path, 'uploaded', ph.uploaded,
@@ -632,24 +740,169 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- Ready, set, go: give every team its rotated route and start the clock.
+-- Every team gets its own random order of the active stations. The rules, most important first:
+--   1. two stations marked "not one after the other" (apart) never come one after the other;
+--   2. a start station the admin chose by hand is kept;
+--   3. no two teams get the same order;
+--   4. at every stage of the race the teams are spread over the stations: each station
+--      gets at most ceil(teams / stations) of them, and the first "stations" teams cover
+--      every station exactly once at every stage (a Latin square);
+--   5. two teams that are at the same station at the same stage go on to different stations.
+-- Routes are drawn one team after the other, choosing each next station at random among
+-- the ones the rules allow, and going back a step at a dead end. An attempt that fails
+-- is drawn again from scratch; after many failed attempts the softer rules (5, then 4,
+-- then 3, then 1) are given up one at a time, so the start never fails.
+create or replace function game.make_routes() returns jsonb
+language plpgsql volatile as $$
+declare
+  ids int[];           -- active stations; a route is built from their numbers 1..n
+  n int; nt int;
+  team_ids int[]; fixed int[];      -- per team, in build order: start station number or 0
+  forb boolean[];      -- forb[(a-1)*n+b]: stations a and b may not be consecutive
+  cnt int[];           -- cnt[(k-1)*n+s]: teams at station s at stage k
+  placed int[];        -- placed[(m-1)*n+k]: station of team m at stage k
+  cur int[]; used boolean[]; ptr int[]; ncand int[]; cands int[];
+  lvl int; tries int; att int; m int; k int; s int; i int; j int; u int; tmp int;
+  cap int; nodes int; found boolean; dup boolean; clash boolean; all_ok boolean;
+  use_forb boolean; use_spread boolean; use_latin boolean; use_convoy boolean; use_distinct boolean;
+  r record; v_route int[]; t0 timestamptz := clock_timestamp(); total_tries int := 0;
+begin
+  select array_agg(id order by position, id) into ids from game.stations where active;
+  n := coalesce(array_length(ids, 1), 0);
+  select count(*) into nt from game.teams;
+  if n = 0 or nt = 0 then return jsonb_build_object('level', 0); end if;
+
+  forb := array_fill(false, array[n * n]);
+  for r in
+    select a.ord::int ai, b.ord::int bi
+      from unnest(ids) with ordinality a(id, ord)
+      join unnest(ids) with ordinality b(id, ord) on a.ord <> b.ord
+      join game.stations sa on sa.id = a.id
+      join game.stations sb on sb.id = b.id
+     where b.id = any (sa.apart) or a.id = any (sb.apart)
+  loop
+    forb[(r.ai - 1) * n + r.bi] := true;
+  end loop;
+
+  for lvl in 1..6 loop
+    use_forb := lvl <= 5;
+    use_distinct := lvl <= 4;
+    use_spread := lvl <= 3;
+    use_latin := lvl <= 1;
+    use_convoy := lvl <= 2;
+    tries := case lvl when 1 then 60 when 2 then 40 when 3 then 30 when 4 then 20 else 10 end;
+    for att in 1..tries loop
+      total_tries := total_tries + 1;
+      -- Teams with a start chosen by hand go first; the order is random otherwise.
+      select array_agg(id order by (fs > 0) desc, rnd, id), array_agg(fs order by (fs > 0) desc, rnd, id)
+        into team_ids, fixed
+        from (select t.id, coalesce(array_position(ids, t.start_station), 0) fs, random() rnd
+                from game.teams t) x;
+      cnt := array_fill(0, array[n * n]);
+      placed := array_fill(0, array[nt * n]);
+      all_ok := true;
+      for m in 1..nt loop
+        cap := case when use_latin then (m - 1) / n + 1 else (nt + n - 1) / n end;
+        cur := array_fill(0, array[n]); used := array_fill(false, array[n]);
+        ptr := array_fill(0, array[n]); ncand := array_fill(0, array[n]); cands := array_fill(0, array[n * n]);
+        nodes := 0; found := false;
+        k := 1;
+        -- candidates for the first stage
+        for s in 1..n loop
+          if fixed[m] > 0 then
+            if s <> fixed[m] then continue; end if;
+          elsif use_spread and cnt[s] >= cap then continue;
+          end if;
+          ncand[1] := ncand[1] + 1; cands[ncand[1]] := s;
+        end loop;
+        for i in reverse ncand[1]..2 loop
+          j := 1 + floor(random() * i)::int;
+          tmp := cands[i]; cands[i] := cands[j]; cands[j] := tmp;
+        end loop;
+        loop
+          if cur[k] > 0 then used[cur[k]] := false; cur[k] := 0; end if;
+          ptr[k] := ptr[k] + 1;
+          if ptr[k] > ncand[k] then          -- dead end: back one stage
+            k := k - 1;
+            exit when k = 0;
+            continue;
+          end if;
+          cur[k] := cands[(k - 1) * n + ptr[k]];
+          used[cur[k]] := true;
+          if k = n then
+            dup := false;
+            if use_distinct then
+              for u in 1..m - 1 loop
+                dup := true;
+                for i in 1..n loop
+                  if placed[(u - 1) * n + i] <> cur[i] then dup := false; exit; end if;
+                end loop;
+                exit when dup;
+              end loop;
+            end if;
+            if not dup then found := true; exit; end if;
+            continue;
+          end if;
+          nodes := nodes + 1;
+          exit when nodes > 3000;
+          k := k + 1;
+          cur[k] := 0; ptr[k] := 0; ncand[k] := 0;
+          for s in 1..n loop
+            if used[s] then continue; end if;
+            if use_forb and forb[(cur[k - 1] - 1) * n + s] then continue; end if;
+            if use_spread and cnt[(k - 1) * n + s] >= cap then continue; end if;
+            if use_convoy then
+              clash := false;
+              for u in 1..m - 1 loop
+                if placed[(u - 1) * n + k - 1] = cur[k - 1] and placed[(u - 1) * n + k] = s then
+                  clash := true; exit;
+                end if;
+              end loop;
+              if clash then continue; end if;
+            end if;
+            ncand[k] := ncand[k] + 1; cands[(k - 1) * n + ncand[k]] := s;
+          end loop;
+          for i in reverse ncand[k]..2 loop
+            j := 1 + floor(random() * i)::int;
+            tmp := cands[(k - 1) * n + i]; cands[(k - 1) * n + i] := cands[(k - 1) * n + j]; cands[(k - 1) * n + j] := tmp;
+          end loop;
+        end loop;
+        if not found then all_ok := false; exit; end if;
+        for k in 1..n loop
+          placed[(m - 1) * n + k] := cur[k];
+          cnt[(k - 1) * n + cur[k]] := cnt[(k - 1) * n + cur[k]] + 1;
+        end loop;
+      end loop;
+      if all_ok then
+        for m in 1..nt loop
+          v_route := '{}';
+          for k in 1..n loop v_route := v_route || ids[placed[(m - 1) * n + k]]; end loop;
+          update game.teams set route = v_route where id = team_ids[m];
+        end loop;
+        return jsonb_build_object('level', lvl, 'tries', total_tries,
+                                  'ms', round(extract(epoch from clock_timestamp() - t0) * 1000));
+      end if;
+      -- Do not keep the admin waiting: past two seconds, go straight to the softer rules.
+      exit when clock_timestamp() - t0 > interval '2 seconds' and lvl < 6;
+    end loop;
+  end loop;
+  raise exception 'NO_ROUTES';
+end $$;
+
+-- Ready, set, go: every team gets its own random route, and the clock starts.
 create or replace function public.admin_start(p_pw text) returns jsonb
 language plpgsql security definer set search_path = game, public as $$
-declare ids int[]; n int; t record; off int;
+declare res jsonb;
 begin
   perform game.assert_admin(p_pw);
   if (select game_state from game.settings where id = 1) <> 'waiting' then raise exception 'ALREADY_STARTED'; end if;
-  select array_agg(id order by position, id) into ids from game.stations where active;
-  n := coalesce(array_length(ids, 1), 0);
-  if n = 0 then raise exception 'NO_STATIONS'; end if;
+  if not exists (select 1 from game.stations where active) then raise exception 'NO_STATIONS'; end if;
   if not exists (select 1 from game.teams) then raise exception 'NO_TEAMS'; end if;
-  for t in select id, start_offset, (row_number() over (order by id) - 1)::int rn from game.teams loop
-    off := ((coalesce(t.start_offset - 1, t.rn) % n) + n) % n;
-    update game.teams set route = ids[off + 1:n] || ids[1:off], step = 0, finished_at = null where id = t.id;
-  end loop;
+  update game.teams set step = 0, finished_at = null, hold_until = null where true;
+  res := game.make_routes();
   update game.settings set game_state = 'running', started_at = now(), ended_at = null,
                            board_mode = 'live' where id = 1;
-  return jsonb_build_object('ok', true);
+  return jsonb_build_object('ok', true) || res;
 end $$;
 
 create or replace function public.admin_end(p_pw text) returns jsonb
@@ -670,18 +923,22 @@ begin
   if p_delete_teams then
     delete from game.teams where true;
   else
-    update game.teams set route = null, step = 0, finished_at = null, penalty_sec = 0 where true;
+    update game.teams set route = null, step = 0, finished_at = null, penalty_sec = 0, hold_until = null where true;
   end if;
   update game.settings set game_state = 'waiting', board_mode = 'lobby', started_at = null, ended_at = null where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
 
-create or replace function public.admin_save_settings(p_pw text, p_final_riddle text, p_lockout_base int, p_lockout_max int)
+drop function if exists public.admin_save_settings(text,text,int,int);
+create or replace function public.admin_save_settings(p_pw text, p_final_riddle text, p_lockout_base int, p_lockout_max int,
+                                                      p_hint_penalty int default null)
 returns jsonb language plpgsql security definer set search_path = game, public as $$
 begin
   perform game.assert_admin(p_pw);
-  update game.settings set final_riddle = coalesce(p_final_riddle, ''),
-         lockout_base_sec = greatest(0, p_lockout_base), lockout_max_sec = greatest(0, p_lockout_max)
+  update game.settings set final_riddle = coalesce(p_final_riddle, final_riddle),
+         lockout_base_sec = greatest(0, coalesce(p_lockout_base, lockout_base_sec)),
+         lockout_max_sec = greatest(0, coalesce(p_lockout_max, lockout_max_sec)),
+         hint_penalty_sec = greatest(0, coalesce(p_hint_penalty, hint_penalty_sec))
    where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
@@ -693,9 +950,16 @@ drop function if exists public.admin_save_station(text,int,int,text,text,text,te
 create or replace function public.admin_save_station(p_pw text, p_station jsonb)
 returns jsonb language plpgsql security definer set search_path = game, public as $$
 declare v_id int := nullif(p_station->>'id', '')::int; v_kind text := coalesce(p_station->>'kind', 'text');
-  v_rounds jsonb := coalesce(p_station->'rounds', '[]'::jsonb); r jsonb;
+  v_rounds jsonb := coalesce(p_station->'rounds', '[]'::jsonb); r jsonb; v_apart int[];
 begin
   perform game.assert_admin(p_pw);
+  -- The routes are drawn at the start from the active stations: during a game, turning a
+  -- station on or off would not change them (skip a station for a team instead).
+  if (select game_state from game.settings where id = 1) = 'running'
+     and p_station ? 'active' and v_id is not null
+     and (p_station->>'active')::boolean is distinct from (select active from game.stations where id = v_id) then
+    raise exception 'ACTIVE_WHILE_RUNNING';
+  end if;
   if v_kind = 'choice' then
     if jsonb_typeof(v_rounds) <> 'array' or jsonb_array_length(v_rounds) = 0 then raise exception 'BAD_CHOICES'; end if;
     for r in select * from jsonb_array_elements(v_rounds) loop
@@ -728,8 +992,23 @@ begin
     location_riddle = coalesce(p_station->>'location_riddle', ''),
     riddle_image    = nullif(btrim(coalesce(p_station->>'riddle_image', '')), ''),
     riddle_answers  = coalesce(array(select jsonb_array_elements_text(p_station->'riddle_answers')), '{}'),
+    riddle_hint     = case when p_station ? 'riddle_hint' then nullif(btrim(coalesce(p_station->>'riddle_hint', '')), '')
+                           else riddle_hint end,
+    riddle_hint_after_answer = case when p_station ? 'riddle_hint_after_answer'
+                                    then coalesce((p_station->>'riddle_hint_after_answer')::boolean, false)
+                                    else riddle_hint_after_answer end,
     active          = coalesce((p_station->>'active')::boolean, active)
   where id = v_id;
+  -- "Not one after the other" goes both ways: keep the other stations' lists in step.
+  if jsonb_typeof(p_station->'apart') = 'array' then
+    select coalesce(array_agg(distinct v order by v), '{}') into v_apart
+      from (select case when x ~ '^\d{1,9}$' then x::int end v
+              from jsonb_array_elements_text(p_station->'apart') x) y
+     where v is not null and v <> v_id and exists (select 1 from game.stations where id = v);
+    update game.stations set apart = v_apart where id = v_id;
+    update game.stations set apart = array_remove(apart, v_id) where id <> v_id and not (id = any (v_apart));
+    update game.stations set apart = array_append(apart, v_id) where id = any (v_apart) and not (v_id = any (apart));
+  end if;
   return jsonb_build_object('ok', true, 'id', v_id);
 end $$;
 
@@ -739,11 +1018,13 @@ begin
   perform game.assert_admin(p_pw);
   if (select game_state from game.settings where id = 1) = 'running' then raise exception 'GAME_RUNNING'; end if;
   delete from game.stations where id = p_id;
+  update game.stations set apart = array_remove(apart, p_id) where p_id = any (apart);
+  update game.teams set start_station = null where start_station = p_id;
   return jsonb_build_object('ok', true);
 end $$;
 
 -- Fixes during the game: skip a station whose QR went missing, step back,
--- clear a lockout, set the start station, add a penalty, mark finished, delete.
+-- clear a lockout (and a hint wait), set the start station, add a penalty, mark finished, delete.
 create or replace function public.admin_team(p_pw text, p_team_id int, p_action text, p_value int default null)
 returns jsonb language plpgsql security definer set search_path = game, public as $$
 declare t game.teams;
@@ -765,9 +1046,12 @@ begin
         update game.progress set solved_at = null, skipped = false, round = 0, locked_until = null
          where team_id = t.id and station_id = t.route[t.step];
       end if;
-      update game.teams set step = greatest(0, step - 1), finished_at = null where id = t.id;
+      update game.teams set step = greatest(0, step - 1), finished_at = null, hold_until = null where id = t.id;
     when 'unlock' then
       update game.progress set locked_until = null where team_id = t.id;
+      update game.teams set hold_until = null where id = t.id;
+    when 'start' then
+      update game.teams set start_station = (select id from game.stations where id = p_value) where id = t.id;
     when 'offset' then
       update game.teams set start_offset = p_value where id = t.id;
     when 'penalty' then
@@ -800,7 +1084,7 @@ begin
     if game.stage(t) = 'riddle' and t.route[t.step + 1] = ph.station_id then
       insert into game.progress (team_id, station_id, solved_at) values (t.id, ph.station_id, now())
       on conflict (team_id, station_id) do update set solved_at = now();
-      update game.teams set step = step + 1 where id = t.id;
+      perform game.advance(t.id, ph.station_id);
     end if;
   end if;
   return jsonb_build_object('ok', true);
@@ -815,9 +1099,10 @@ begin
   foreach f in array array[
     'list_teams()', 'join_team(text,text,boolean)', 'scan(text,text)',
     'submit_answer(text,text,text)', 'submit_choice(text,text,int,int)', 'check_riddle(text,text)',
+    'open_hint(text,text,text)',
     'submit_photo(text,text)', 'photo_uploaded(text,uuid)', 'board()',
     'admin_login(text)', 'admin_overview(text)', 'admin_set_mode(text,text)', 'admin_start(text)',
-    'admin_end(text)', 'admin_reset(text,boolean)', 'admin_save_settings(text,text,int,int)',
+    'admin_end(text)', 'admin_reset(text,boolean)', 'admin_save_settings(text,text,int,int,int)',
     'admin_save_station(text,jsonb)', 'admin_delete_station(text,int)',
     'admin_team(text,int,text,int)', 'admin_judge(text,uuid,text,int)']
   loop
