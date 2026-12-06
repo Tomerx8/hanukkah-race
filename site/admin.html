@@ -272,12 +272,21 @@ function renderGame(el) {
   const since = s.started_at ? fmtDuration(((s.ended_at ? new Date(s.ended_at).getTime() : Date.now() + offset) - new Date(s.started_at).getTime()) / 1000) : '';
   const modes = [['lobby', '🟡 לובי (כולם 0%)', 'gold'], ['live', '🟢 חי (אחוזים)', 'green'], ['blackout', '⚫ האפלה', 'ghost'], ['results', '🏆 תוצאות', 'blue']];
   const teams = ov.teams;
-  // Teams that scanned the finish code: more stations first (a game cut short by a call back), then the shorter time.
+  // The ranking: teams that scanned the finish code, by time. After a call back (or the end of
+  // the game) the others follow by the stations they did; time does not count for them, so
+  // teams with as many stations share a place.
   const doneOf = (t) => Math.min(t.step, t.total);
-  const ranking = [...teams].filter((t) => t.finished_at)
-    .sort((a, b) => doneOf(b) - doneOf(a) || (a.elapsed_sec + a.penalty_total) - (b.elapsed_sec + b.penalty_total));
+  const timeOf = (t) => t.elapsed_sec + t.penalty_total;
+  const ranking = teams.filter((t) => t.finished_at).sort((a, b) => doneOf(b) - doneOf(a) || timeOf(a) - timeOf(b))
+    .map((t, i, all) => ({ t, place: 1 + all.filter((x) => doneOf(x) > doneOf(t) || (doneOf(x) === doneOf(t) && timeOf(x) < timeOf(t))).length }));
+  if (s.recall_at || s.game_state === 'ended') {
+    const out = teams.filter((t) => t.route && !t.finished_at).sort((a, b) => doneOf(b) - doneOf(a));
+    out.forEach((t) => ranking.push({ t, place: ranking.filter((r) => r.t.finished_at).length + 1 + out.filter((x) => doneOf(x) > doneOf(t)).length }));
+  }
   const recalled = s.game_state === 'running' && s.recall_at;
-  const outside = teams.filter((t) => t.route && !t.finished_at).length;
+  const toStop = teams.filter((t) => t.route && !t.finished_at && t.step < t.total).length;
+  const stopped = teams.filter((t) => t.stage === 'recalled').length;
+  const finishing = teams.filter((t) => ['final', 'hold'].includes(t.stage)).length;
 
   el.innerHTML = `
   <div class="card">
@@ -290,7 +299,8 @@ function renderGame(el) {
       <button class="ghost" id="reset">איפוס…</button>
     </div>
     ${recalled ? `<div class="msg info row" style="margin-bottom:0"><div class="grow">📣 כל הצוותים נקראו לחזור בשעה ${new Date(s.recall_at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}.
-      ${outside ? `${outside === 1 ? 'צוות אחד עוד לא סרק' : `${outside} צוותים עוד לא סרקו`} את קוד הסיום.` : 'כל הצוותים סרקו את קוד הסיום.'}</div>
+      ${stopped ? (stopped === 1 ? 'צוות אחד נעצר באמצע המסלול ומדורג' : `${stopped} צוותים נעצרו באמצע המסלול ומדורגים`) + ' לפי מספר התחנות, בלי לסרוק את קוד הסיום.' : ''}
+      ${finishing ? (finishing === 1 ? 'צוות אחד שהשלים את כל התחנות עוד צריך' : `${finishing} צוותים שהשלימו את כל התחנות עוד צריכים`) + ' לסרוק את קוד הסיום.' : ''}</div>
       <button class="sm ghost" id="unrecall">ביטול הקריאה</button></div>` : ''}
   </div>
   <div class="card">
@@ -306,7 +316,7 @@ function renderGame(el) {
         : routeHtml(t);
       const now = { waiting: '—', riddle: esc(stationName(t.current_station)) + (t.photo_state === 'pending' ? ' <span class="pill gold">📸 מחכים לאישור</span>' : t.photo_state === 'rejected' ? ' <span class="pill bad">📸 צילום חוזר</span>' : ''),
         hold: '<span class="pill gold">⏳ המתנת רמז</span>' + (t.current_station ? ' ' + esc(stationName(t.current_station)) : ''),
-        final: '<span class="pill gold">בדרך חזרה</span>', finished: '<span class="pill good">סיימו 🏁</span>', ended: 'לא סיימו' }[t.stage];
+        final: '<span class="pill gold">בדרך חזרה</span>', recalled: '<span class="pill gold">📣 נקראו לחזור</span>', finished: '<span class="pill good">סיימו 🏁</span>', ended: 'לא סיימו' }[t.stage];
       const locked = t.locked_until ? `<span class="pill bad">נעול</span>` : '';
       return `<tr>
         <td><b>${esc(t.name)}</b></td><td>${esc(t.pin)}</td><td>${startSel}</td>
@@ -325,9 +335,10 @@ function renderGame(el) {
   </table></div>
   <p class="muted small">ברגע הזינוק כל צוות מקבל בהגרלה סדר תחנות משלו: אין שני צוותים עם אותו סדר, תחנות שמסומנות "לא ברצף" לא באות זו אחר זו, ובכל שלב של המרוץ הצוותים מפוזרים בין התחנות (לכל היותר ${Math.max(1, Math.ceil(teams.length / Math.max(1, active.length)))} צוותים באותה תחנה באותו שלב). אפשר לקבוע לצוות תחנת פתיחה ביד לפני הזינוק.</p></div>
 
-  ${ranking.length ? `<div class="card"><div class="label">דירוג (כולל עונשים)</div><table><tbody>${ranking.map((t, i) => `
-    <tr><td>${i + 1}</td><td><b>${esc(t.name)}</b></td>${ranking.some((x) => doneOf(x) < x.total) ? `<td>${doneOf(t)}/${t.total} תחנות</td>` : ''}<td class="timer">${fmtDuration(t.elapsed_sec + t.penalty_total)}</td>
-    <td class="muted small">${t.penalty_total ? `זמן ריצה ${fmtDuration(t.elapsed_sec)} + עונש ${fmtDuration(t.penalty_total)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  ${ranking.length ? `<div class="card"><div class="label">דירוג (כולל עונשים)</div><table><tbody>${ranking.map(({ t, place }) => `
+    <tr><td>${place}</td><td><b>${esc(t.name)}</b></td>${ranking.some((x) => doneOf(x.t) < x.t.total) ? `<td>${doneOf(t)}/${t.total} תחנות</td>` : ''}
+    <td class="timer">${t.finished_at ? fmtDuration(timeOf(t)) : ''}</td>
+    <td class="muted small">${!t.finished_at ? ({ recalled: 'נקראו לחזור: לפי מספר התחנות', final: 'עוד לא סרקו את קוד הסיום', hold: 'עוד לא סרקו את קוד הסיום' }[t.stage] || 'לא סיימו: לפי מספר התחנות') : t.penalty_total ? `זמן ריצה ${fmtDuration(t.elapsed_sec)} + עונש ${fmtDuration(t.penalty_total)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
 
   <div class="card"><div class="label">תשובות אחרונות</div><div class="scroll"><table><tbody>${ov.attempts.map((a) => `
     <tr><td class="muted small">${new Date(a.at).toLocaleTimeString('he-IL')}</td><td>${esc(a.team)}</td><td>${esc(a.station)}</td>
@@ -340,12 +351,12 @@ function renderGame(el) {
   });
   b('end', async () => { if (confirm('לסיים את המשחק לכולם?')) { await call('admin_end'); load(false); } });
   b('recall', async () => {
-    if (!confirm(`לקרוא לכל הצוותים לחזור?\n\n${outside ? `${outside === 1 ? 'הצוות שעוד לא סיים יקבל' : `${outside} הצוותים שעוד לא סיימו יקבלו`} עכשיו בטלפון את הודעת הסיום, והמשימות שנשארו להם ייסגרו.` : 'כל הצוותים כבר סיימו.'} `
-      + `כל צוות שחוזר סורק את קוד הסיום כדי לעצור את השעון.\n\nבדירוג: קודם מי שסרק את קוד הסיום, אחר כך מי שהשלים יותר תחנות, ואחר כך הזמן.`)) return;
+    if (!confirm(`לקרוא לכל הצוותים לחזור?\n\n${toStop ? `${toStop === 1 ? 'הצוות שעוד לא השלים' : `${toStop} הצוותים שעוד לא השלימו`} את כל התחנות ${toStop === 1 ? 'ייעצר' : 'ייעצרו'} עכשיו: הטלפון יגיד להם לחזור, והתחנות שנשארו ייסגרו. הם לא צריכים לסרוק את קוד הסיום.` : 'כל הצוותים כבר השלימו את כל התחנות.'}`
+      + `\n\nבדירוג: קודם מי שהשלים את כל התחנות וסרק את קוד הסיום, לפי הזמן. אחריהם מי שנקרא לחזור, לפי מספר התחנות בלבד (הזמן לא קובע).`)) return;
     await call('admin_recall', { p_on: true }); toast('📣 כל הצוותים נקראו לחזור'); load(false);
   });
   b('unrecall', async () => {
-    if (!confirm('לבטל את הקריאה? צוותים שעוד לא סרקו את קוד הסיום ימשיכו מהתחנה שבה עצרו. השעון שלהם לא נעצר בינתיים.')) return;
+    if (!confirm('לבטל את הקריאה? הצוותים שנעצרו ימשיכו מהתחנה שבה עצרו, והשעון שלהם ממשיך מאז הזינוק.')) return;
     await call('admin_recall', { p_on: false }); toast('הקריאה בוטלה'); load(false);
   });
   b('reset', async () => {

@@ -173,7 +173,7 @@ function apply(r, force) {
   const prev = state;
   // The judge approved our photo: move on to the next riddle.
   if (prev && photoWaiting(prev) && r.done > prev.done) {
-    flash = { kind: 'good', text: r.recalled ? '✅ השופט אישר את התמונה, והתחנה נספרה.'
+    flash = { kind: 'good', text: r.stage === 'recalled' ? '✅ השופט אישר את התמונה, והתחנה נספרה.'
       : r.stage === 'hold' ? '✅ השופט אישר את התמונה! החידה הבאה תופיע אחרי זמן ההמתנה של הרמז.' : '✅ השופט אישר את התמונה! הנה החידה הבאה:' };
     if (navigator.vibrate) navigator.vibrate(200);
   }
@@ -191,7 +191,7 @@ function apply(r, force) {
     lockUntil = Date.now() + (sc.lock_left || 0) * 1000;
   }
   const key = JSON.stringify([r.stage, r.done, r.total, r.riddle, r.riddle_image, r.riddle_input, r.riddle_solved, r.photo_state,
-    r.riddle_has_hint, r.riddle_hint, r.hold_hints, r.recalled,
+    r.riddle_has_hint, r.riddle_hint, r.hold_hints,
     sc && sc.status, sc && sc.question, sc && sc.image, sc && sc.has_hint, sc && sc.hint, sc && sc.choice,
     sc && sc.wrong_count, sc && sc.lock_left > 0, sc && sc.photo_state]);
   if (key !== lastKey || force) { lastKey = key; render(); }
@@ -200,14 +200,14 @@ function apply(r, force) {
 
 // The admin called every team back: say it once on this phone, with a buzz.
 function announceRecall(r) {
-  if (!r.recalled) { if (recallSeen || store.get('race_recall_seen')) { recallSeen = null; store.del('race_recall_seen'); } return; }
-  if (r.stage !== 'final') return;
-  const k = String(r.started_at);
+  if (!r.recall_at) { if (recallSeen || store.get('race_recall_seen')) { recallSeen = null; store.del('race_recall_seen'); } return; }
+  if (r.stage !== 'recalled') return;
+  const k = String(r.recall_at);
   if (recallSeen === k || store.get('race_recall_seen') === k) { recallSeen = k; return; }
   recallSeen = k;
   store.set('race_recall_seen', k);
   if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
-  openModal({ icon: '📣', title: 'קריאה לכל הצוותים', body: 'הזמן נגמר! עוצרים כאן ולא ממשיכים לתחנה הבאה.\nההוראות לחזרה מופיעות על המסך.', button: 'הבנו' });
+  openModal({ icon: '📣', title: 'קריאה לכל הצוותים', body: 'הזמן נגמר! עוצרים כאן וחוזרים לחדר הישיבות.\nאין צורך לסרוק את קוד הסיום.', button: 'הבנו' });
 }
 
 function showNetErr(text) {
@@ -224,7 +224,9 @@ function candles(done, total) {
 
 function elapsedSec() {
   if (!state || !state.started_at) return 0;
-  const end = state.finished_at ? new Date(state.finished_at).getTime() : Date.now() + clockOffset;
+  // A team that was called back stops its clock at the call (its time does not count).
+  const stop = state.finished_at || (state.stage === 'recalled' && state.recall_at);
+  const end = stop ? new Date(stop).getTime() : Date.now() + clockOffset;
   return (end - new Date(state.started_at).getTime()) / 1000;
 }
 
@@ -250,8 +252,9 @@ function render() {
   if (sc) {
     const st = sc.status;
     if (st === 'question') { h += questionCard(sc); showStage = false; }
-    else if (st === 'done') h += `<div class="msg info">את התחנה הזאת כבר פתרתם. ${s.recalled && s.stage === 'final' ? 'עכשיו חוזרים' : 'המשיכו לחידה הבאה'} 👇</div>`;
+    else if (st === 'done') h += `<div class="msg info">את התחנה הזאת כבר פתרתם. ${s.stage === 'recalled' ? 'עכשיו חוזרים' : 'המשיכו לחידה הבאה'} 👇</div>`;
     else if (st === 'recalled') h += `<div class="msg info">📣 כל הצוותים נקראו לחזור, ולכן הקוד הזה כבר לא פותח משימה. חוזרים 👇</div>`;
+    else if (st === 'recalled_finish') h += `<div class="msg info">אין צורך לסרוק את קוד הסיום: הדירוג שלכם נקבע לפי מספר התחנות שהשלמתם 👇</div>`;
     else if (st === 'not_yours') h += `<div class="msg bad">זה לא הקוד שאתם מחפשים עכשיו. לכל צוות יש מסלול משלו. חזרו לחידה שלכם 👇</div>`;
     else if (st === 'unknown') h += `<div class="msg bad">הקוד הזה לא מוכר.</div>`;
     else if (st === 'finish_early') h += `<div class="msg bad">זה קוד הסיום, אבל עוד לא סיימתם את כל התחנות.</div>`;
@@ -311,9 +314,13 @@ function stageCard(s) {
         <p class="big">${s.done >= s.total ? 'הודעת הסיום' : 'החידה הבאה'} תופיע כאן בעוד <span class="timer" id="holdLeft">${fmtDuration(s.hold_left || 0)}</span></p>
         <p class="muted">פתחתם ${n === 1 ? 'רמז אחד' : `${n} רמזים`} בתחנה הזאת${wait ? `, ולכן ממתינים ${secText(wait)}` : ''}. הישארו בדף.</p></div>`;
     }
+    case 'recalled':
+      return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">📣 קריאה לכל הצוותים</div>
+        <div class="riddle">הזמן נגמר! עוצרים כאן וחוזרים לחדר הישיבות.</div>
+        <p class="big">אין צורך לסרוק את קוד הסיום. הדירוג שלכם נקבע לפי מספר התחנות שהשלמתם: ${s.done} מתוך ${s.total}.</p>
+        ${s.photo_state === 'pending' ? '<p class="muted">📸 התמונה ששלחתם עוד מחכה לאישור השופט. אם היא תאושר, גם התחנה הזאת תיספר.</p>' : ''}</div>`;
     case 'final':
-      return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">${s.recalled ? '📣 קריאה לכל הצוותים' : '🏁 סוף המסלול'}</div>
-        ${s.recalled ? '<p class="big" style="margin:0 0 10px"><strong>הזמן נגמר! עוצרים כאן וחוזרים.</strong></p>' : ''}
+      return `<div class="card gold pop" id="mainCard" tabindex="-1"><div class="label">🏁 סוף המסלול</div>
         <div class="riddle">${textHtml(s.riddle)}</div>
         <div class="scanhint">🏁 <span>חזרתם? סרקו את קוד הסיום כדי לעצור את השעון.</span></div></div>`;
     case 'finished':
@@ -530,7 +537,7 @@ function handleResult(r) {
       body: wait > 0 ? `אפשר לנסות שוב בעוד ${secText(wait)}.` : 'נסו שוב.', button: wait > 0 ? 'הבנתי' : 'נסו שוב' });
   } else {
     // locked, or stale: another phone of the team already moved on.
-    if (r.result === 'stale' && !r.recalled) flash = { kind: 'info', text: 'מישהו מהצוות כבר ענה בטלפון אחר. הנה המצב העדכני:' };
+    if (r.result === 'stale' && r.stage !== 'recalled') flash = { kind: 'info', text: 'מישהו מהצוות כבר ענה בטלפון אחר. הנה המצב העדכני:' };
     apply(r, true);
   }
 }

@@ -60,6 +60,7 @@
   .hero .first { font-size: calc(var(--hero-fs) * .55); color: var(--gold2); font-weight: 700; }
   .hero .wname { font-size: var(--hero-fs); font-weight: 800; color: var(--gold); line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
                  text-shadow: 0 0 2.5vh rgba(246,197,68,.6); padding: 2.5vh 3vh; margin: -2.5vh -3vh; }
+  .hero .wname.multi { white-space: normal; font-size: calc(var(--hero-fs) * .62); }
   .hero .wtime { font-size: calc(var(--hero-fs) * .5); font-variant-numeric: tabular-nums; }
   .hero .band { position: absolute; top: 50%; font-size: calc(var(--hero-fs) * .9); display: flex; gap: 1vw; transform: translateY(-50%); }
   .hero .band span { display: inline-block; animation: bop .5s ease-in-out infinite alternate; }
@@ -349,38 +350,49 @@ function claps(n, over) {   // hands floating up from the bottom of the screen
 // Results: each click shows the next place, from the last one up. The first
 // place comes with a drum roll, a fanfare, applause and confetti.
 // =====================================================================
-const R = { teams: [], shown: 0, phase: 'idle', key: '', timers: [] };
+// R.win: the team(s) in first place (teams with as many stations share a place); R.rows: the
+// other places, best first. Each click reveals one row from the last up, then the winners.
+const R = { teams: [], win: [], rows: [], shown: 0, phase: 'idle', key: '', timers: [] };
 const ROLL_SEC = 3.2;
+function setTeams(list) {
+  R.teams = list;
+  const w = Math.max(1, list.filter((t) => t.rk === 1).length);
+  R.win = list.slice(0, w); R.rows = list.slice(w);
+}
+const steps = () => (R.teams.length ? R.rows.length + 1 : 0);
 const placeText = (t) => `מקום ${t.rk}`;
-const medal = (t) => (t.finished ? { 1: '🥇', 2: '🥈', 3: '🥉' }[t.rk] || '' : '');
-// After a call back, a team that scanned the finish code may have done fewer stations: say how many.
-const stationsText = (t) => `${t.done} מתוך ${t.total} תחנות`;
+const medal = (t) => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[t.rk] || '');
+// Teams that did not scan the finish code (called back, or out when the game ended) are
+// ranked by their stations only.
+const stationsText = (t) => (t.done === 1 ? 'תחנה אחת' : `${t.done} תחנות`);
 const timeHtml = (t) => {
-  if (!t.finished) return `לא סיימו<span class="sub">${stationsText(t)}</span>`;
-  const sub = [t.done < t.total ? stationsText(t) : '', t.penalty_sec ? `כולל ${fmtDuration(t.penalty_sec)} עונש` : ''].filter(Boolean).join(' · ');
+  if (!t.finished) return `${stationsText(t)}<span class="sub">מתוך ${t.total}</span>`;
+  const sub = [t.done < t.total ? `${stationsText(t)} מתוך ${t.total}` : '', t.penalty_sec ? `כולל ${fmtDuration(t.penalty_sec)} עונש` : ''].filter(Boolean).join(' · ');
   return `${fmtDuration(t.total_sec)}${sub ? `<span class="sub">${sub}</span>` : ''}`;
 };
+const winTime = (t) => (t.finished ? fmtDuration(t.total_sec) : `${stationsText(t)} מתוך ${t.total}`);
 const saveKey = () => `race_reveal:${data && data.started_at}`;
 function saveReveal() { try { sessionStorage.setItem(saveKey(), JSON.stringify({ key: R.key, shown: R.shown })); } catch (e) { /* ignore */ } }
 
 function resultsBuild(fresh) {
   const c = document.getElementById('content');
-  const teams = R.teams, n = teams.length;
-  if (!n) { c.innerHTML = '<div class="center-stage"><div class="emoji">🏆</div><h2>אין עדיין תוצאות</h2></div>'; return; }
-  const rowVh = Math.min(11, (77 - (n - 1) * 1.1) / (n - 1 + 2.6)), heroVh = Math.min(30, rowVh * 2.6);
-  const winner = teams[0];
+  if (!R.teams.length) { c.innerHTML = '<div class="center-stage"><div class="emoji">🏆</div><h2>אין עדיין תוצאות</h2></div>'; return; }
+  const win = R.win, rows = R.rows, m = rows.length;
+  const rowVh = Math.min(11, (77 - m * 1.1) / (m + 2.6)), heroVh = Math.min(30, rowVh * 2.6);
+  const sameWin = win.every((t) => winTime(t) === winTime(win[0]));
   c.innerHTML = `<div class="res">
-      <div class="res-list" id="resList" style="grid-template-rows:${[heroVh, ...Array(n - 1).fill(rowVh)].map((x) => x.toFixed(2) + 'vh').join(' ')};--fs:${Math.min(4.6, rowVh * 0.42).toFixed(2)}vh;--hero-fs:${Math.min(7.5, heroVh * 0.3).toFixed(2)}vh">
+      <div class="res-list" id="resList" style="grid-template-rows:${[heroVh, ...Array(m).fill(rowVh)].map((x) => x.toFixed(2) + 'vh').join(' ')};--fs:${Math.min(4.6, rowVh * 0.42).toFixed(2)}vh;--hero-fs:${Math.min(7.5, heroVh * 0.3).toFixed(2)}vh">
         <div class="hero" id="hero">
           <div class="band r" aria-hidden="true"><span>🎺</span><span>🥁</span></div>
           <span class="drum" id="drum">🥁</span>
           <div class="soon" id="soon">ובמקום הראשון…</div>
           <span class="trophy hidden" id="trophy">🏆</span>
-          <div class="who hidden" id="who"><div class="first">${medal(winner) || '🏆'} המקום הראשון</div>
-            <div class="wname">${esc(winner.name)}</div><div class="wtime">${winner.finished ? fmtDuration(winner.total_sec) + (winner.done < winner.total ? ` · ${stationsText(winner)}` : '') : stationsText(winner)}</div></div>
+          <div class="who hidden" id="who"><div class="first">🥇 המקום הראשון${win.length > 1 ? ' (תיקו)' : ''}</div>
+            <div class="wname ${win.length > 1 ? 'multi' : ''}">${win.map((t) => esc(t.name) + (sameWin ? '' : ` <small>(${winTime(t)})</small>`)).join(' · ')}</div>
+            ${sameWin ? `<div class="wtime">${winTime(win[0])}</div>` : ''}</div>
           <div class="band l" aria-hidden="true"><span>🎷</span><span>🎻</span></div>
         </div>
-        ${teams.slice(1).map((t) => `<div class="rrow ${t.finished && t.rk <= 3 ? 'm' + t.rk : ''}" data-rk="${t.rk}">
+        ${rows.map((t, i) => `<div class="rrow ${t.rk <= 3 ? 'm' + t.rk : ''}" data-rk="${t.rk}" data-i="${i}">
           <div class="place">${medal(t)} ${placeText(t)}</div><div class="name">${esc(t.name)}</div><div class="time">${timeHtml(t)}</div></div>`).join('')}
       </div>
       <div class="res-help" id="resHelp">לחיצה בעכבר חושפת את המקום הבא</div>
@@ -389,15 +401,15 @@ function resultsBuild(fresh) {
       <p>מי ניצח במרוץ חנוכה? לחצו כדי לגלות, מהמקום האחרון ועד הראשון.</p></div>`;
   document.querySelectorAll('.hero .band').forEach((b) => b.classList.add('hidden'));
   // Bring back what was already shown (after a reload of the page, without the show).
-  for (let k = 1; k <= Math.min(R.shown, n - 1); k++) document.querySelector(`.rrow[data-rk="${teams[n - k].rk}"]`).classList.add('shown');
-  if (R.shown >= n) showWinner(false);
+  for (let k = 1; k <= Math.min(R.shown, m); k++) document.querySelector(`.rrow[data-i="${m - k}"]`).classList.add('shown');
+  if (R.shown >= m + 1) showWinner(false);
   updateHelp();
 }
 
 function updateHelp() {
   const h = document.getElementById('resHelp');
   if (!h) return;
-  const n = R.teams.length;
+  const n = steps();
   h.textContent = R.shown >= n ? '' : R.shown === n - 1 ? 'לחיצה בעכבר חושפת את המקום הראשון 🥁' : 'לחיצה בעכבר חושפת את המקום הבא';
 }
 
@@ -419,16 +431,16 @@ function showWinner(withShow) {
 }
 
 function revealNext() {
-  const n = R.teams.length;
+  const n = steps();
   if (!n || R.phase === 'roll') return;
   const intro = document.getElementById('resIntro');
   if (intro && !intro.classList.contains('hidden')) { intro.classList.add('out'); setTimeout(() => intro.classList.add('hidden'), 400); }
   if (R.shown < n - 1) {
     R.shown++;
-    const t = R.teams[n - R.shown];
-    document.querySelector(`.rrow[data-rk="${t.rk}"]`).classList.add('in');
+    const i = R.rows.length - R.shown, t = R.rows[i];
+    document.querySelector(`.rrow[data-i="${i}"]`).classList.add('in');
     const a = sound();
-    if (a) a.s.boom(a.now, t.finished && t.rk <= 3);
+    if (a) a.s.boom(a.now, t.rk <= 3);
     if (a && R.shown === n - 1) setTimeout(() => sfx && sfx.prepare(), 900);   // get the applause ready
   } else if (R.shown === n - 1) {
     R.shown = n; R.phase = 'roll';
@@ -445,7 +457,7 @@ function revealNext() {
 }
 
 function revealBack() {
-  const n = R.teams.length;
+  const n = steps();
   if (!n || R.phase === 'roll' || R.shown === 0) return;
   if (R.shown === n) {
     const hero = document.getElementById('hero');
@@ -456,7 +468,7 @@ function revealBack() {
     Confetti.clear(); document.getElementById('fx').innerHTML = '';
     R.phase = 'idle';
   } else {
-    const el = document.querySelector(`.rrow[data-rk="${R.teams[n - R.shown].rk}"]`);
+    const el = document.querySelector(`.rrow[data-i="${R.rows.length - R.shown}"]`);
     el.classList.remove('in', 'shown');
   }
   R.shown--;
@@ -475,16 +487,17 @@ function resultsUpdate(d, enteredNow) {
     if (lastMode === '') {
       try {
         const saved = JSON.parse(sessionStorage.getItem(saveKey()) || 'null');
-        if (saved && saved.key === key) R.shown = Math.min(saved.shown, d.teams.length);
+        if (saved && saved.key === key) R.shown = saved.shown;
       } catch (e) { /* ignore */ }
     }
-    R.teams = d.teams; R.key = key;
-    if (R.shown >= d.teams.length && d.teams.length) R.phase = 'won';
+    setTeams(d.teams); R.key = key;
+    R.shown = Math.min(R.shown, steps());
+    if (R.shown >= steps() && steps()) R.phase = 'won';
     resultsBuild();
     return;
   }
   // Before the first click, late changes (a penalty, a team that just finished) still count.
-  if (R.shown === 0 && key !== R.key) { R.teams = d.teams; R.key = key; resultsBuild(); }
+  if (R.shown === 0 && key !== R.key) { setTeams(d.teams); R.key = key; resultsBuild(); }
 }
 
 const NEXT_KEYS = [' ', 'Enter', 'PageDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];

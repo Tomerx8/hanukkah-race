@@ -65,7 +65,7 @@ create table if not exists game.settings (
   lockout_base_sec int not null default 20,
   lockout_max_sec  int not null default 300,
   hint_penalty_sec int not null default 15,  -- wait at the end of a station for every hint the team opened there
-  recall_at        timestamptz                -- the admin called every team back: the rest of the routes is skipped
+  recall_at        timestamptz                -- the admin called every team back: teams with stations left stop there
 );
 
 create table if not exists game.stations (
@@ -254,8 +254,10 @@ begin
   if s.game_state = 'waiting' or t.route is null then return 'waiting'; end if;
   if t.finished_at is not null then return 'finished'; end if;
   if s.game_state = 'ended' then return 'ended'; end if;
-  -- The admin called every team back: the finish message, whatever is left of the route.
-  if s.recall_at is not null then return 'final'; end if;
+  -- The admin called every team back: a team with stations left stops where it is. It needs
+  -- no finish code, and it is ranked by the stations it did. A team that did them all goes on
+  -- as usual (hint wait, finish message, finish code).
+  if s.recall_at is not null and t.step < n then return 'recalled'; end if;
   -- A team that opened hints waits at the end of the station before its next riddle.
   if t.hold_until is not null and t.hold_until > now() then return 'hold'; end if;
   if t.step >= n then return 'final'; end if;
@@ -324,10 +326,10 @@ begin
     'riddle_has_hint', coalesce(btrim(nxt.riddle_hint), '') <> '' and game.riddle_hint_ready(nxt, p),
     'riddle_hint', case when p.riddle_hint_at is not null then nxt.riddle_hint end,
     'hint_penalty', s.hint_penalty_sec,
-    'recalled', s.recall_at is not null,
+    'recall_at', s.recall_at,
     'hold_left', case when st = 'hold' then greatest(1, ceil(extract(epoch from (t.hold_until - now()))))::int end,
     'hold_hints', case when st = 'hold' then game.hints_used(t.id, t.route[t.step]) end,
-    'photo_state', case when st = 'riddle' then game.photo_state(t.id, t.route[t.step + 1]) end,
+    'photo_state', case when st in ('riddle', 'recalled') then game.photo_state(t.id, t.route[t.step + 1]) end,
     'finished_at', t.finished_at,
     'penalty_sec', game.penalty_total(t.id)
   );
@@ -359,6 +361,7 @@ begin
     if st = 'ended' then return jsonb_build_object('status', 'ended'); end if;
     if st = 'hold' then return jsonb_build_object('status', 'hold'); end if;
     if st = 'final' then return jsonb_build_object('status', 'finish_ready'); end if;
+    if st = 'recalled' then return jsonb_build_object('status', 'recalled_finish'); end if;
     return jsonb_build_object('status', 'finish_early');
   end if;
 
@@ -369,7 +372,7 @@ begin
   if st = 'hold' and not (stn.id = any (t.route[1:t.step])) then
     return jsonb_build_object('status', 'hold');
   end if;
-  if st = 'final' and s.recall_at is not null and not (stn.id = any (t.route[1:t.step])) then
+  if st = 'recalled' and not (stn.id = any (t.route[1:t.step])) then
     return jsonb_build_object('status', 'recalled');
   end if;
 
@@ -651,11 +654,12 @@ begin
   if s.board_mode = 'blackout' then
     teams := '[]'::jsonb;
   elsif s.board_mode = 'results' then
-    select coalesce(jsonb_agg(r order by r.rk), '[]') into teams from (
-      -- Teams that scanned the finish code first; then more stations (a game cut short by
-      -- a call back); then the shorter time.
-      select row_number() over (order by (finished_at is null), least(step, n) desc, total_sec, id) rk,
-             name, total_sec, penalty_sec, finished_at is not null as finished,
+    select coalesce(jsonb_agg(to_jsonb(r) - 'id' order by r.rk, r.id), '[]') into teams from (
+      -- Teams that scanned the finish code first, by time. Then the others (called back, or
+      -- still out when the game ended) by the stations they did: time does not count for
+      -- them, so teams with as many stations share a place.
+      select rank() over (order by (finished_at is null), least(step, n) desc, total_sec) rk,
+             id, name, total_sec, penalty_sec, finished_at is not null as finished,
              least(step, n) as done, n as total
       from (
         select t.id, t.name, t.step, t.finished_at, game.penalty_total(t.id) penalty_sec,
@@ -923,8 +927,8 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- Call every team back (p_on) or cancel that: teams that have not finished get the finish
--- message at once, stop their tasks, and go back to scan the finish code.
+-- Call every team back (p_on) or cancel that: teams with stations left stop where they are,
+-- come back without scanning the finish code, and are ranked by the stations they did.
 create or replace function public.admin_recall(p_pw text, p_on boolean) returns jsonb
 language plpgsql security definer set search_path = game, public as $$
 begin
@@ -1102,7 +1106,7 @@ begin
    where id = p_photo_id;
   if p_verdict in ('ok', 'penalty') then
     select * into t from game.teams where id = ph.team_id for update;
-    if game.stage(t) in ('riddle', 'final') and t.route[t.step + 1] = ph.station_id then
+    if game.stage(t) in ('riddle', 'recalled') and t.route[t.step + 1] = ph.station_id then
       insert into game.progress (team_id, station_id, solved_at) values (t.id, ph.station_id, now())
       on conflict (team_id, station_id) do update set solved_at = now();
       perform game.advance(t.id, ph.station_id);
