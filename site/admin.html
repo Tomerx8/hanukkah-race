@@ -89,11 +89,13 @@
     .noprint, .tabs, header { display: none !important; }
     .wrap { max-width: none; padding: 0; }
     .card { border: 0; box-shadow: none; background: none; padding: 0; margin: 0; }
-    .qrs { display: block; }
-    .qrcard { page-break-after: always; break-after: page; padding: 40px 30px; }
-    .qrcard h3 { font-size: 40px; }
-    .qrcard .sub { font-size: 22px; }
-    .qrcard .q svg { width: 80%; margin: 20px auto; }
+    @page { size: A4; margin: 10mm; }
+    .qrs { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+    .qrcard { break-inside: avoid; page-break-inside: avoid; border: 1px dashed #999; border-radius: 0; padding: 5mm 6mm; height: 90mm; overflow: hidden; box-sizing: border-box; }
+    .qrcard h3 { font-size: 20px; }
+    .qrcard .sub { font-size: 14px; }
+    .qrcard .q svg { width: 50mm; margin: 3mm auto 1mm; }
+    .qrcard a { font-size: 8px; }
   }
 </style>
 </head>
@@ -654,7 +656,7 @@ function renderQr(el) {
   el.innerHTML = `
     <div class="card noprint"><div class="row"><div class="grow small">
       כל קוד מוביל לכתובת סודית משלו, כך שאי אפשר לנחש את הקוד הבא. יש כאן קוד לכל תחנה, גם לתחנה כבויה, כדי שאפשר יהיה להחליט ביום המשחק אילו תחנות להפעיל. הקוד של תחנה לא משתנה כשמשנים את השם שלה.
-      בהדפסה כל קוד יוצא בדף נפרד. <b>בדקו כל קוד עם הטלפון לפני שתולים אותו.</b><br>
+      בהדפסה יוצאים שישה קודים קטנים בכל דף, עם קו מקווקו לגזירה. <b>בדקו כל קוד עם הטלפון לפני שתולים אותו.</b><br>
       את <b>קוד הסיום</b> שימו בחדר הישיבות במקום נפרד מקוד התחנה שבחדר (למשל אצלך על השולחן).</div>
       <button onclick="window.print()">🖨 הדפסה</button></div></div>
     <div class="qrs">
