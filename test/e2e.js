@@ -513,12 +513,81 @@ async function solve(secret, s) {
   assert(mine.length === 2 && mine.every((p) => p.uploaded) && mine.some((p) => p.verdict === 'rejected') && mine.some((p) => p.verdict === 'ok'),
     'both photos (rejected + approved) uploaded despite a failed first upload attempt');
 
+  // --- "קריאה לכל הצוותים": a game with a time limit calls every team back
+  ov = await api('admin_overview', { p_pw: PW });
+  const camSt = ov.stations.find((s) => s.active && s.kind === 'photo');
+  // one team sends a photo just before the call: the judge can still approve it afterwards
+  const tp = camSt && ov.teams.find((x) => !x.finished_at && x.route.indexOf(camSt.id) >= x.step && (!t5 || x.id !== t5.id));
+  let pendingPhoto = null;
+  if (tp) {
+    for (let step = tp.step; tp.route[step] !== camSt.id; step++) await solve(secrets[tp.name], st[tp.route[step]]);
+    pendingPhoto = (await api('submit_photo', { p_secret: secrets[tp.name], p_token: camSt.token })).photo_id;
+  }
+  ov = await api('admin_overview', { p_pw: PW });
+  const away = ov.teams.filter((x) => !x.finished_at && x.step < n && (!tp || x.id !== tp.id) && (!t5 || x.id !== t5.id));
+  const [tr, other] = away;
+  const phone3 = await browser.newContext({ ...devices['iPhone 13'] });
+  phone3.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
+  const p3 = await phone3.newPage();
+  await p3.goto(BASE);
+  await p3.evaluate(([secret, name]) => localStorage.setItem('race_team', JSON.stringify({ secret, name })), [secrets[tr.name], tr.name]);
+  await p3.goto(BASE + '?s=' + st[tr.route[tr.step]].token);
+  await p3.waitForSelector(`text=תחנה ${tr.step + 1}:`);
+  await admin.click('text=ניהול המשחק');
+  await admin.waitForSelector('#recall');
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_recall') && x.ok()), admin.click('#recall')]);
+  await admin.waitForSelector('#unrecall');
+  assert(dialogs.some((m) => m.includes('לקרוא לכל הצוותים לחזור?') && m.includes('יותר תחנות')), 'the admin asks before calling every team back, and says how the ranking works then');
+  await admin.waitForTimeout(300);
+  await admin.screenshot({ path: SHOTS + '/29-admin-recall.png' });
+  // the phone of a team that is in the middle of a task: it finds out by itself
+  await modalTitle(p3, 'קריאה לכל הצוותים');
+  await shot(p3, '60-recall-window.png');
+  await closeModal(p3);
+  const recallText = await p3.textContent('#app');
+  assert(recallText.includes('הזמן נגמר') && recallText.includes('כל הצוותים נקראו לחזור') && recallText.includes(`תחנות שהושלמו: ${tr.step} מתוך ${n}`) && !(await p3.$('#answer, .opt, #sendPhoto')),
+    'a phone in the middle of a task pops "קריאה לכל הצוותים" by itself, shows the finish message, and its task closes');
+  await shot(p3, '61-recall-phone.png', true);
+  await p3.goto(BASE);
+  await p3.waitForSelector('text=הזמן נגמר');
+  await p3.waitForTimeout(800);
+  assert(!(await p3.$('.modal')), 'the window pops once: opening the page again does not repeat it');
+  const oTok = st[other.route[other.step]].token;
+  const o1 = await api('scan', { p_secret: secrets[other.name], p_token: oTok });
+  const o2 = await api('submit_answer', { p_secret: secrets[other.name], p_token: oTok, p_answer: 'x' });
+  assert(o1.stage === 'final' && o1.recalled && o1.scan.status === 'recalled' && o2.result === 'stale', 'every team on its way gets the finish message, and the rest of its route stays closed');
+  if (pendingPhoto) {
+    await api('admin_judge', { p_pw: PW, p_photo_id: pendingPhoto, p_verdict: 'ok', p_penalty_sec: 0 });
+    const tpNow = (await api('admin_overview', { p_pw: PW })).teams.find((x) => x.id === tp.id);
+    assert(tpNow.step === ov.teams.find((x) => x.id === tp.id).step + 1 && tpNow.stage === 'final', 'a photo sent before the call still counts when the judge approves it');
+  }
+  // cancel, and call again
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_recall') && x.ok()), admin.click('#unrecall')]);
+  await admin.waitForSelector('#recall');
+  const back = await api('scan', { p_secret: secrets[other.name], p_token: oTok });
+  assert(back.stage === 'riddle' && !back.recalled && back.scan.status === 'question', '"ביטול הקריאה" lets the teams go on from where they stopped');
+  await Promise.all([admin.waitForResponse((x) => x.url().endsWith('/admin_recall') && x.ok()), admin.click('#recall')]);
+  await admin.waitForSelector('#unrecall');
+  // back at the start: the finish code stops the clock, with fewer stations
+  await p3.goto(BASE + '?s=' + ov.settings.finish_token);
+  await p3.waitForSelector('text=סיימתם!');
+  assert((await p3.textContent('#app')).includes(`תחנות שהושלמו: ${tr.step} מתוך ${n}`), 'a team that comes back scans the finish code: its clock stops, and the phone shows the stations it did');
+  await shot(p3, '62-recall-finished.png');
+  const fin3 = await api('scan', { p_secret: secrets[other.name], p_token: ov.settings.finish_token });
+  assert(fin3.stage === 'finished' && fin3.done === other.step, 'another team that was called back finishes too');
+  await admin.waitForSelector(`text=${tr.step}/${n} תחנות`, { timeout: 8000 });
+  assert(true, 'the admin ranking shows how many stations each team did');
+
   await admin.click('text=ניהול המשחק');
   await admin.waitForTimeout(800);
   await admin.screenshot({ path: SHOTS + '/22-admin-running.png', fullPage: true });
   await admin.click('[data-m=results]');
   const res = await api('board');
   assert(res.teams[0].finished && res.teams[1].finished, 'results list finished teams first');
+  const fins = res.teams.filter((t) => t.finished);
+  assert(res.teams.every((t, k) => !k || t.rk > res.teams[k - 1].rk) && fins.length === res.teams.findIndex((t) => !t.finished)
+    && fins.every((t, k) => !k || fins[k - 1].done > t.done || (fins[k - 1].done === t.done && fins[k - 1].total_sec <= t.total_sec)),
+    `after the call back: teams that scanned the finish code first, more stations first, then the shorter time (${fins.map((t) => t.done).join(',')})`);
   // the TV: one place per click, from the last up; drums, then the winner
   await tv.waitForSelector('#resIntro', { timeout: 10000 });
   await tv.waitForTimeout(700);
@@ -540,6 +609,9 @@ async function solve(secret, s) {
   await tv.waitForTimeout(1800);
   await tv.screenshot({ path: SHOTS + '/17-tv-results-winner.png' });
   assert((await tv.textContent('#hero .wname')) === res.teams[0].name, 'the last click rolls the drums, then shows the winner with the band and confetti');
+  const trRow = (await tv.$$eval('.rrow', (x) => x.map((e) => ({ name: e.querySelector('.name').textContent, time: e.querySelector('.time').textContent })))).find((r) => r.name === tr.name);
+  assert(trRow && trRow.time.includes(`${tr.step} מתוך ${n} תחנות`) && !trRow.time.includes('לא סיימו') && /\d:\d\d/.test(trRow.time),
+    `a team that came back after the call shows its time and its stations on the TV (${trRow && trRow.time})`);
   const snd = await tv.evaluate(() => window.testSounds());
   const peaks = Object.fromEntries(Object.entries(snd).map(([k, v]) => [k, +v.peak.toFixed(2)]));
   assert(['boom', 'roll', 'fanfare', 'applause'].every((k) => snd[k].peak > 0.05 && snd[k].peak < 1), `drum hits, drum roll, fanfare and applause all sound, below full scale: ${JSON.stringify(peaks)}`);

@@ -353,9 +353,13 @@ const R = { teams: [], shown: 0, phase: 'idle', key: '', timers: [] };
 const ROLL_SEC = 3.2;
 const placeText = (t) => `מקום ${t.rk}`;
 const medal = (t) => (t.finished ? { 1: '🥇', 2: '🥈', 3: '🥉' }[t.rk] || '' : '');
-const timeHtml = (t) => (t.finished
-  ? `${fmtDuration(t.total_sec)}${t.penalty_sec ? `<span class="sub">כולל ${fmtDuration(t.penalty_sec)} עונש</span>` : ''}`
-  : `לא סיימו<span class="sub">${t.done} מתוך ${t.total} תחנות</span>`);
+// After a call back, a team that scanned the finish code may have done fewer stations: say how many.
+const stationsText = (t) => `${t.done} מתוך ${t.total} תחנות`;
+const timeHtml = (t) => {
+  if (!t.finished) return `לא סיימו<span class="sub">${stationsText(t)}</span>`;
+  const sub = [t.done < t.total ? stationsText(t) : '', t.penalty_sec ? `כולל ${fmtDuration(t.penalty_sec)} עונש` : ''].filter(Boolean).join(' · ');
+  return `${fmtDuration(t.total_sec)}${sub ? `<span class="sub">${sub}</span>` : ''}`;
+};
 const saveKey = () => `race_reveal:${data && data.started_at}`;
 function saveReveal() { try { sessionStorage.setItem(saveKey(), JSON.stringify({ key: R.key, shown: R.shown })); } catch (e) { /* ignore */ } }
 
@@ -373,7 +377,7 @@ function resultsBuild(fresh) {
           <div class="soon" id="soon">ובמקום הראשון…</div>
           <span class="trophy hidden" id="trophy">🏆</span>
           <div class="who hidden" id="who"><div class="first">${medal(winner) || '🏆'} המקום הראשון</div>
-            <div class="wname">${esc(winner.name)}</div><div class="wtime">${winner.finished ? fmtDuration(winner.total_sec) : `${winner.done} מתוך ${winner.total} תחנות`}</div></div>
+            <div class="wname">${esc(winner.name)}</div><div class="wtime">${winner.finished ? fmtDuration(winner.total_sec) + (winner.done < winner.total ? ` · ${stationsText(winner)}` : '') : stationsText(winner)}</div></div>
           <div class="band l" aria-hidden="true"><span>🎷</span><span>🎻</span></div>
         </div>
         ${teams.slice(1).map((t) => `<div class="rrow ${t.finished && t.rk <= 3 ? 'm' + t.rk : ''}" data-rk="${t.rk}">

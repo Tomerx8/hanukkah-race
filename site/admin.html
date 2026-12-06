@@ -272,8 +272,12 @@ function renderGame(el) {
   const since = s.started_at ? fmtDuration(((s.ended_at ? new Date(s.ended_at).getTime() : Date.now() + offset) - new Date(s.started_at).getTime()) / 1000) : '';
   const modes = [['lobby', '🟡 לובי (כולם 0%)', 'gold'], ['live', '🟢 חי (אחוזים)', 'green'], ['blackout', '⚫ האפלה', 'ghost'], ['results', '🏆 תוצאות', 'blue']];
   const teams = ov.teams;
+  // Teams that scanned the finish code: more stations first (a game cut short by a call back), then the shorter time.
+  const doneOf = (t) => Math.min(t.step, t.total);
   const ranking = [...teams].filter((t) => t.finished_at)
-    .sort((a, b) => (a.elapsed_sec + a.penalty_total) - (b.elapsed_sec + b.penalty_total));
+    .sort((a, b) => doneOf(b) - doneOf(a) || (a.elapsed_sec + a.penalty_total) - (b.elapsed_sec + b.penalty_total));
+  const recalled = s.game_state === 'running' && s.recall_at;
+  const outside = teams.filter((t) => t.route && !t.finished_at).length;
 
   el.innerHTML = `
   <div class="card">
@@ -281,9 +285,13 @@ function renderGame(el) {
       <div class="big">${stateLabel} ${since ? `· <span class="timer">${since}</span>` : ''}</div>
       <div class="muted small">${teams.length} צוותים · ${active.length} תחנות פעילות</div></div>
       ${s.game_state === 'waiting' ? `<button class="green" id="start" style="font-size:20px;padding:16px 28px">🚀 זינוק!</button>` : ''}
+      ${s.game_state === 'running' && !recalled ? `<button id="recall" title="כל הצוותים שעוד לא סיימו מקבלים עכשיו את הודעת הסיום וחוזרים">📣 קריאה לכל הצוותים</button>` : ''}
       ${s.game_state === 'running' ? `<button class="red" id="end">סיום המשחק</button>` : ''}
       <button class="ghost" id="reset">איפוס…</button>
     </div>
+    ${recalled ? `<div class="msg info row" style="margin-bottom:0"><div class="grow">📣 כל הצוותים נקראו לחזור בשעה ${new Date(s.recall_at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}.
+      ${outside ? `${outside === 1 ? 'צוות אחד עוד לא סרק' : `${outside} צוותים עוד לא סרקו`} את קוד הסיום.` : 'כל הצוותים סרקו את קוד הסיום.'}</div>
+      <button class="sm ghost" id="unrecall">ביטול הקריאה</button></div>` : ''}
   </div>
   <div class="card">
     <div class="label">מסך הטלוויזיה</div>
@@ -318,7 +326,7 @@ function renderGame(el) {
   <p class="muted small">ברגע הזינוק כל צוות מקבל בהגרלה סדר תחנות משלו: אין שני צוותים עם אותו סדר, תחנות שמסומנות "לא ברצף" לא באות זו אחר זו, ובכל שלב של המרוץ הצוותים מפוזרים בין התחנות (לכל היותר ${Math.max(1, Math.ceil(teams.length / Math.max(1, active.length)))} צוותים באותה תחנה באותו שלב). אפשר לקבוע לצוות תחנת פתיחה ביד לפני הזינוק.</p></div>
 
   ${ranking.length ? `<div class="card"><div class="label">דירוג (כולל עונשים)</div><table><tbody>${ranking.map((t, i) => `
-    <tr><td>${i + 1}</td><td><b>${esc(t.name)}</b></td><td class="timer">${fmtDuration(t.elapsed_sec + t.penalty_total)}</td>
+    <tr><td>${i + 1}</td><td><b>${esc(t.name)}</b></td>${ranking.some((x) => doneOf(x) < x.total) ? `<td>${doneOf(t)}/${t.total} תחנות</td>` : ''}<td class="timer">${fmtDuration(t.elapsed_sec + t.penalty_total)}</td>
     <td class="muted small">${t.penalty_total ? `זמן ריצה ${fmtDuration(t.elapsed_sec)} + עונש ${fmtDuration(t.penalty_total)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
 
   <div class="card"><div class="label">תשובות אחרונות</div><div class="scroll"><table><tbody>${ov.attempts.map((a) => `
@@ -331,6 +339,15 @@ function renderGame(el) {
     await call('admin_start'); toast('🚀 יצאו לדרך! לכל צוות הוגרל מסלול משלו.'); load(false);
   });
   b('end', async () => { if (confirm('לסיים את המשחק לכולם?')) { await call('admin_end'); load(false); } });
+  b('recall', async () => {
+    if (!confirm(`לקרוא לכל הצוותים לחזור?\n\n${outside ? `${outside === 1 ? 'הצוות שעוד לא סיים יקבל' : `${outside} הצוותים שעוד לא סיימו יקבלו`} עכשיו בטלפון את הודעת הסיום, והמשימות שנשארו להם ייסגרו.` : 'כל הצוותים כבר סיימו.'} `
+      + `כל צוות שחוזר סורק את קוד הסיום כדי לעצור את השעון.\n\nבדירוג: קודם מי שסרק את קוד הסיום, אחר כך מי שהשלים יותר תחנות, ואחר כך הזמן.`)) return;
+    await call('admin_recall', { p_on: true }); toast('📣 כל הצוותים נקראו לחזור'); load(false);
+  });
+  b('unrecall', async () => {
+    if (!confirm('לבטל את הקריאה? צוותים שעוד לא סרקו את קוד הסיום ימשיכו מהתחנה שבה עצרו. השעון שלהם לא נעצר בינתיים.')) return;
+    await call('admin_recall', { p_on: false }); toast('הקריאה בוטלה'); load(false);
+  });
   b('reset', async () => {
     if (!confirm('לאפס את המשחק? כל ההתקדמות, התשובות והתמונות יימחקו.')) return;
     const del = confirm('למחוק גם את הצוותים? (אישור = למחוק, ביטול = להשאיר את הצוותים רשומים)');

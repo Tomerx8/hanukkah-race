@@ -33,6 +33,7 @@ Links: players `https://tomerx8.github.io/hanukkah-race/` · TV `…/tv.html` ·
 3. When teams start heading back, press **Blackout**. At the end, press **Results**: the TV shows "הגיע הזמן לתוצאות!", and each click on the TV (or Space) reveals one more place, from the last one up. The click for first place plays a drum roll, then the winner with a fanfare, applause and confetti. Backspace goes one step back. Turn on the TV computer's speakers.
 4. Keep the admin page open and press **🔔 Enable alerts** once. When a team sends its photo you get a chime, a yellow banner and a red badge on the **Photos** tab (plus a desktop notification where the browser allows it). **Approve** shows the team its next riddle at once; **Reject** asks the team to retake. You can also add a manual penalty per team.
 5. If a QR goes missing, **Skip** moves that team past its current station. **Release lock** clears a lockout.
+6. A game with a time limit: **📣 קריאה לכל הצוותים** calls every team back. Teams that have not finished get the finish message on their phone within a few seconds (with a pop-up and a buzz), their remaining stations close, and each team scans the finish code when it is back. A photo sent before the call still counts if you approve it. The ranking is then: teams that scanned the finish code, more stations first, then the shorter time. **ביטול הקריאה** lets everyone go on from where they stopped (their clocks kept running).
 
 ## Rules built in
 

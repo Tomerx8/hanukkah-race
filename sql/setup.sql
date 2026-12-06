@@ -64,7 +64,8 @@ create table if not exists game.settings (
   finish_token     text not null default game.new_token(),
   lockout_base_sec int not null default 20,
   lockout_max_sec  int not null default 300,
-  hint_penalty_sec int not null default 15   -- wait at the end of a station for every hint the team opened there
+  hint_penalty_sec int not null default 15,  -- wait at the end of a station for every hint the team opened there
+  recall_at        timestamptz                -- the admin called every team back: the rest of the routes is skipped
 );
 
 create table if not exists game.stations (
@@ -167,6 +168,7 @@ alter table game.stations add column if not exists apart int[] not null default 
 alter table game.teams add column if not exists start_station int;
 alter table game.teams add column if not exists hold_until timestamptz;
 alter table game.settings add column if not exists hint_penalty_sec int not null default 15;
+alter table game.settings add column if not exists recall_at timestamptz;
 
 revoke all on all tables in schema game from public;
 
@@ -252,6 +254,8 @@ begin
   if s.game_state = 'waiting' or t.route is null then return 'waiting'; end if;
   if t.finished_at is not null then return 'finished'; end if;
   if s.game_state = 'ended' then return 'ended'; end if;
+  -- The admin called every team back: the finish message, whatever is left of the route.
+  if s.recall_at is not null then return 'final'; end if;
   -- A team that opened hints waits at the end of the station before its next riddle.
   if t.hold_until is not null and t.hold_until > now() then return 'hold'; end if;
   if t.step >= n then return 'final'; end if;
@@ -320,6 +324,7 @@ begin
     'riddle_has_hint', coalesce(btrim(nxt.riddle_hint), '') <> '' and game.riddle_hint_ready(nxt, p),
     'riddle_hint', case when p.riddle_hint_at is not null then nxt.riddle_hint end,
     'hint_penalty', s.hint_penalty_sec,
+    'recalled', s.recall_at is not null,
     'hold_left', case when st = 'hold' then greatest(1, ceil(extract(epoch from (t.hold_until - now()))))::int end,
     'hold_hints', case when st = 'hold' then game.hints_used(t.id, t.route[t.step]) end,
     'photo_state', case when st = 'riddle' then game.photo_state(t.id, t.route[t.step + 1]) end,
@@ -363,6 +368,9 @@ begin
   if st in ('ended', 'finished') then return jsonb_build_object('status', st); end if;
   if st = 'hold' and not (stn.id = any (t.route[1:t.step])) then
     return jsonb_build_object('status', 'hold');
+  end if;
+  if st = 'final' and s.recall_at is not null and not (stn.id = any (t.route[1:t.step])) then
+    return jsonb_build_object('status', 'recalled');
   end if;
 
   if st = 'riddle' and stn.id = t.route[t.step + 1] then
@@ -644,7 +652,9 @@ begin
     teams := '[]'::jsonb;
   elsif s.board_mode = 'results' then
     select coalesce(jsonb_agg(r order by r.rk), '[]') into teams from (
-      select row_number() over (order by (finished_at is null), total_sec, step desc, id) rk,
+      -- Teams that scanned the finish code first; then more stations (a game cut short by
+      -- a call back); then the shorter time.
+      select row_number() over (order by (finished_at is null), least(step, n) desc, total_sec, id) rk,
              name, total_sec, penalty_sec, finished_at is not null as finished,
              least(step, n) as done, n as total
       from (
@@ -900,7 +910,7 @@ begin
   if not exists (select 1 from game.teams) then raise exception 'NO_TEAMS'; end if;
   update game.teams set step = 0, finished_at = null, hold_until = null where true;
   res := game.make_routes();
-  update game.settings set game_state = 'running', started_at = now(), ended_at = null,
+  update game.settings set game_state = 'running', started_at = now(), ended_at = null, recall_at = null,
                            board_mode = 'live' where id = 1;
   return jsonb_build_object('ok', true) || res;
 end $$;
@@ -910,6 +920,17 @@ language plpgsql security definer set search_path = game, public as $$
 begin
   perform game.assert_admin(p_pw);
   update game.settings set game_state = 'ended', ended_at = now() where id = 1 and game_state = 'running';
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Call every team back (p_on) or cancel that: teams that have not finished get the finish
+-- message at once, stop their tasks, and go back to scan the finish code.
+create or replace function public.admin_recall(p_pw text, p_on boolean) returns jsonb
+language plpgsql security definer set search_path = game, public as $$
+begin
+  perform game.assert_admin(p_pw);
+  if (select game_state from game.settings where id = 1) <> 'running' then raise exception 'NOT_RUNNING'; end if;
+  update game.settings set recall_at = case when p_on then coalesce(recall_at, now()) end where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -925,7 +946,7 @@ begin
   else
     update game.teams set route = null, step = 0, finished_at = null, penalty_sec = 0, hold_until = null where true;
   end if;
-  update game.settings set game_state = 'waiting', board_mode = 'lobby', started_at = null, ended_at = null where id = 1;
+  update game.settings set game_state = 'waiting', board_mode = 'lobby', started_at = null, ended_at = null, recall_at = null where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -1081,7 +1102,7 @@ begin
    where id = p_photo_id;
   if p_verdict in ('ok', 'penalty') then
     select * into t from game.teams where id = ph.team_id for update;
-    if game.stage(t) = 'riddle' and t.route[t.step + 1] = ph.station_id then
+    if game.stage(t) in ('riddle', 'final') and t.route[t.step + 1] = ph.station_id then
       insert into game.progress (team_id, station_id, solved_at) values (t.id, ph.station_id, now())
       on conflict (team_id, station_id) do update set solved_at = now();
       perform game.advance(t.id, ph.station_id);
@@ -1102,7 +1123,7 @@ begin
     'open_hint(text,text,text)',
     'submit_photo(text,text)', 'photo_uploaded(text,uuid)', 'board()',
     'admin_login(text)', 'admin_overview(text)', 'admin_set_mode(text,text)', 'admin_start(text)',
-    'admin_end(text)', 'admin_reset(text,boolean)', 'admin_save_settings(text,text,int,int,int)',
+    'admin_end(text)', 'admin_recall(text,boolean)', 'admin_reset(text,boolean)', 'admin_save_settings(text,text,int,int,int)',
     'admin_save_station(text,jsonb)', 'admin_delete_station(text,int)',
     'admin_team(text,int,text,int)', 'admin_judge(text,uuid,text,int)']
   loop
